@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Quest Camera Bridge (60° Ambilight + Smooth)</title>
+<title>Quest Camera Bridge (55° Fixed & Steady)</title>
 <style>
   body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:18px;max-width:560px}
   h1{font-size:20px;margin-top:0}
@@ -27,12 +27,12 @@
 
   <label for="lensChoice">Phone Lens (Samsung A22):</label>
   <select id="lensChoice">
-    <option value="main" selected>Main 1x (60° FOV, 4:3 tall view, f/1.8 brightest - Recommended)</option>
-    <option value="ultra">Ultrawide 0.5x (~98° FOV, wider view - needs bright light)</option>
+    <option value="main" selected>Main 1x (55° FOV, 4:3 tall view - Recommended)</option>
+    <option value="ultra">Ultrawide 0.5x (~98° FOV - needs bright light)</option>
   </select>
 
-  <label for="fov">Quest manual FOV override (blank = 60° Main / 98° Ultra):</label>
-  <input id="fov" placeholder="Auto (60 for Main / 98 for Ultrawide)" inputmode="numeric" maxlength="3">
+  <label for="fov">Quest manual FOV override (blank = 55° Main / 98° Ultra):</label>
+  <input id="fov" placeholder="Auto (55 for Main / 98 for Ultrawide)" inputmode="numeric" maxlength="3">
 
   <button id="btnQuest">1. I'm the Quest (viewer) - start first</button>
   <button id="btnPhone" style="background:#2a9d5c">2. I'm the Phone (Samsung A22 camera)</button>
@@ -65,7 +65,7 @@ const getCode = () => {
 };
 
 /* =====================================================
-   PHONE (4:3 Tall Sensor + Bright Exposure + Gyro-Only IMU)
+   PHONE (Samsung A22: 960x720 4:3 Smooth + Neutral Exposure)
    ===================================================== */
 $('btnPhone').onclick = async () => {
   const id = getCode(); if(!id) return;
@@ -90,8 +90,8 @@ $('btnPhone').onclick = async () => {
     const back = d => !/front|user|facetime/i.test(d.label);
     const ultraCam = cams.find(d => /ultra|0[.,]5/i.test(d.label) && back(d));
 
-    // 4:3 (1280x960) unlocks ~33% more vertical FOV than 16:9 at the same 60° horizontal FOV
-    const base = { width:{ideal:1280}, height:{ideal:960}, frameRate:{ideal:30, max:30} };
+    // 960x720 (4:3): tall vertical FOV + fast steady 30fps encoding over Wi-Fi
+    const base = { width:{ideal:960}, height:{ideal:720}, frameRate:{ideal:30, max:30} };
     const videoConstraints = (wantUltra && ultraCam)
       ? { ...base, deviceId:{ exact: ultraCam.deviceId } }
       : { ...base, facingMode:'environment' };
@@ -101,8 +101,8 @@ $('btnPhone').onclick = async () => {
     if('contentHint' in track) track.contentHint = 'motion';
 
     const caps = track.getCapabilities ? track.getCapabilities() : {};
-    let detectedFov = 60;
-    let lensLabel = 'Main 1x (60°)';
+    let detectedFov = 55;
+    let lensLabel = 'Main 1x (55°)';
 
     if(wantUltra){
       if(ultraCam){
@@ -115,12 +115,11 @@ $('btnPhone').onclick = async () => {
           lensLabel = 'Ultrawide zoom ' + caps.zoom.min + 'x (~98°)';
         }catch(e){}
       }else{
-        lensLabel = 'Main 1x (browser hid 0.5x lens, using 60°)';
+        lensLabel = 'Main 1x (browser hid 0.5x lens, using 55°)';
       }
     }
 
-    // Balanced bright exposure with live sliders
-    let expo = 'Auto exposure (bright)';
+    let expo = 'Auto exposure (neutral 0 EV)';
     const tune = $('tune');
     const mkSlider = (label, min, max, step, val, onChg) => {
       const wrap = document.createElement('div');
@@ -137,24 +136,23 @@ $('btnPhone').onclick = async () => {
       if(caps.whiteBalanceMode && caps.whiteBalanceMode.includes('continuous')) adv.whiteBalanceMode = 'continuous';
 
       if(caps.exposureMode && caps.exposureMode.includes('manual') && caps.exposureTime){
-        // ~1/80s default: bright indoors without excessive blur
-        const t = Math.min(caps.exposureTime.max, Math.max(caps.exposureTime.min, 125));
+        const t = Math.min(caps.exposureTime.max, Math.max(caps.exposureTime.min, 100)); // ~1/100 s
         adv.exposureMode = 'manual';
         adv.exposureTime = t;
-        if(caps.iso) adv.iso = Math.min(caps.iso.max, Math.max(caps.iso.min, 3200));
+        if(caps.iso) adv.iso = Math.min(caps.iso.max, Math.max(caps.iso.min, 1600));
         expo = 'Manual ~1/' + Math.round(10000 / t) + ' s (sliders below)';
 
         mkSlider('Shutter: left = less blur (darker) / right = brighter',
-          caps.exposureTime.min, Math.min(caps.exposureTime.max, 400), 1, t,
+          caps.exposureTime.min, Math.min(caps.exposureTime.max, 350), 1, t,
           v => track.applyConstraints({ advanced:[{ exposureMode:'manual', exposureTime:v }] }).catch(()=>{}));
         if(caps.iso){
           mkSlider('ISO (Brightness / Grain)', caps.iso.min, caps.iso.max, 50, adv.iso,
             v => track.applyConstraints({ advanced:[{ exposureMode:'manual', iso:v }] }).catch(()=>{}));
         }
       }else if(caps.exposureCompensation){
-        const ev = Math.min(caps.exposureCompensation.max, 0.5);
+        const ev = 0;
         adv.exposureCompensation = ev;
-        expo = 'Auto exposure (+0.5 EV bright boost)';
+        expo = 'Auto exposure (0 EV neutral)';
         mkSlider('Camera Brightness (EV)', caps.exposureCompensation.min, caps.exposureCompensation.max,
           caps.exposureCompensation.step || 0.25, ev,
           v => track.applyConstraints({ advanced:[{ exposureCompensation:v }] }).catch(()=>{}));
@@ -172,7 +170,7 @@ $('btnPhone').onclick = async () => {
 
     const peer = new Peer();
     let dataConn = null;
-    let imuMode = 'DeviceOrientation fallback';
+    let imuMode = 'DeviceOrientation';
     let relActive = false;
 
     const qCam = new THREE.Quaternion();
@@ -180,14 +178,13 @@ $('btnPhone').onclick = async () => {
     const qRaw = new THREE.Quaternion();
     let lastSend = 0;
 
-    // 1) Prefer RelativeOrientationSensor (NO magnetometer/compass jitter!)
     if('RelativeOrientationSensor' in window){
       try{
         const sensor = new RelativeOrientationSensor({ frequency: 60, referenceFrame: 'screen' });
         sensor.addEventListener('reading', () => {
           if(!sensor.quaternion) return;
           relActive = true;
-          imuMode = 'RelativeOrientationSensor (magnetometer-free, smooth)';
+          imuMode = 'RelativeOrientationSensor (magnetometer-free)';
           if(!dataConn || !dataConn.open) return;
           const now = performance.now();
           if(now - lastSend < 14) return;
@@ -202,7 +199,6 @@ $('btnPhone').onclick = async () => {
       }catch(e){}
     }
 
-    // 2) Fallback to DeviceOrientation if RelativeOrientationSensor is unavailable
     const zAxis = new THREE.Vector3(0, 0, 1);
     const euler = new THREE.Euler();
     const qScreen = new THREE.Quaternion();
@@ -241,7 +237,7 @@ $('btnPhone').onclick = async () => {
             if(!s.track || s.track.kind !== 'video') return;
             const p = s.getParameters();
             p.encodings = p.encodings && p.encodings.length ? p.encodings : [{}];
-            p.encodings[0].maxBitrate = 8_000_000;
+            p.encodings[0].maxBitrate = 3_500_000;
             p.encodings[0].maxFramerate = 30;
             p.degradationPreference = 'maintain-framerate';
             await s.setParameters(p);
@@ -261,7 +257,7 @@ $('btnPhone').onclick = async () => {
       });
 
       const recBtn = document.createElement('button');
-      recBtn.textContent = 'Recenter / Zero Direction in VR';
+      recBtn.textContent = 'Recenter Frame in VR';
       recBtn.onclick = () => { if(dataConn && dataConn.open) dataConn.send({ type:'recenter' }); };
       tune.prepend(recBtn);
 
@@ -273,7 +269,7 @@ $('btnPhone').onclick = async () => {
 };
 
 /* =====================================================
-   QUEST (60° Ambilight Edge Shader + Smooth Stabilization + Light Est)
+   QUEST (Sharp 55° Frame + Steady Anchor + Light Est)
    ===================================================== */
 $('btnQuest').onclick = () => {
   const id = getCode(); if(!id) return;
@@ -282,7 +278,7 @@ $('btnQuest').onclick = () => {
 
   const manualFov = parseFloat($('fov').value);
   const shared = {
-    camFov: (!isNaN(manualFov) && manualFov >= 35 && manualFov <= 160) ? manualFov : 60,
+    camFov: (!isNaN(manualFov) && manualFov >= 35 && manualFov <= 160) ? manualFov : 55,
     hasManualFov: !isNaN(manualFov),
     needRecenter: true,
     phoneHist: []
@@ -314,9 +310,8 @@ $('btnQuest').onclick = () => {
     call.on('stream', s => {
       try{
         call.peerConnection.getReceivers().forEach(r => {
-          // Small 25ms buffer prevents Wi-Fi stutter/choppy playback
-          r.playoutDelayHint = 0.025;
-          r.jitterBufferTarget = 25;
+          r.playoutDelayHint = 0.04;
+          r.jitterBufferTarget = 40;
         });
       }catch(e){}
       const v = $('vid');
@@ -326,13 +321,16 @@ $('btnQuest').onclick = () => {
 
       status('Video ready! Press ENTER VR below.\n\n' +
              'CONTROLS IN VR:\n' +
-             '• Right B: Cycle View (60° + Soft Blurred Edges / 60° Sharp / Fill / Fit)\n' +
-             '• Left Grip: Switch Tracking (World-Locked Phone Gyro / Headset Passthrough / Fixed Screen)\n' +
-             '• Left X / Y: Tune Latency (-10 / +10 ms)\n' +
-             '• Right Stick: Up/Down = Brightness, Left/Right = Horizontal Shift\n' +
+             '• Left Trigger (or Stick Press): Snap frame back to center\n' +
+             '• Left Grip: Switch Mode:\n' +
+             '    1) Fixed Room Screen (default - rock solid, zero drift)\n' +
+             '    2) Headset Passthrough (if phone is strapped to Quest)\n' +
+             '    3) World-Locked (Phone Gyro)\n' +
+             '• Right Trigger: Toggle Horizon Roll-Stabilizer ON/OFF (keeps horizon level when tilting phone)\n' +
+             '• Right B: View Size (55° Real Size / Fill / Fit) | Right A: Rotate 90°\n' +
+             '• Right Stick: Up/Down = Brightness, Left/Right = Shift\n' +
              '• Left Stick: Up/Down = FOV/Scale, Left/Right = Distance\n' +
-             '• Right A: Rotate 90° | Left Trigger or Stick Press: Recenter\n' +
-             '• Right Trigger / Grip: Drop AR shape / Clear AR shapes');
+             '• Left X / Y: Latency comp (-10 / +10 ms) | Right Grip: Show/Hide 3D AR objects');
       startVR(v, shared);
     });
   });
@@ -351,76 +349,14 @@ function startVR(video, shared){
   const camera = new THREE.PerspectiveCamera(70, innerWidth/180, 0.05, 50);
   scene.add(camera);
 
-  /* ---------- Video Screen with Blurred Ambilight Edge Extension ---------- */
+  /* ---------- Clean Sharp Video Screen ---------- */
   const tex = new THREE.VideoTexture(video);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.minFilter = THREE.LinearFilter;
   tex.magFilter = THREE.LinearFilter;
   tex.generateMipmaps = false;
 
-  const mat = new THREE.ShaderMaterial({
-    uniforms: {
-      uMap:    { value: tex },
-      uBright: { value: 1.8 },
-      uLift:   { value: 0.03 },
-      uPad:    { value: 2.1 },  // 1.0 = sharp edge, 2.1 = soft blurred peripheral extension
-      uBlur:   { value: 1.0 }
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      void main(){
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform sampler2D uMap;
-      uniform float uBright;
-      uniform float uLift;
-      uniform float uPad;
-      uniform float uBlur;
-      varying vec2 vUv;
-
-      vec3 sampleBlur(vec2 uv, float r){
-        vec3 acc = texture2D(uMap, uv).rgb * 0.20;
-        acc += texture2D(uMap, clamp(uv + vec2( r,  0.0), 0.002, 0.998)).rgb * 0.10;
-        acc += texture2D(uMap, clamp(uv + vec2(-r,  0.0), 0.002, 0.998)).rgb * 0.10;
-        acc += texture2D(uMap, clamp(uv + vec2(0.0,  r ), 0.002, 0.998)).rgb * 0.10;
-        acc += texture2D(uMap, clamp(uv + vec2(0.0, -r ), 0.002, 0.998)).rgb * 0.10;
-        acc += texture2D(uMap, clamp(uv + vec2( r*0.7,  r*0.7), 0.002, 0.998)).rgb * 0.10;
-        acc += texture2D(uMap, clamp(uv + vec2(-r*0.7,  r*0.7), 0.002, 0.998)).rgb * 0.10;
-        acc += texture2D(uMap, clamp(uv + vec2( r*0.7, -r*0.7), 0.002, 0.998)).rgb * 0.10;
-        acc += texture2D(uMap, clamp(uv + vec2(-r*0.7, -r*0.7), 0.002, 0.998)).rgb * 0.10;
-        return acc;
-      }
-
-      void main(){
-        vec2 iuv = (vUv - 0.5) * uPad + 0.5;
-        vec2 cuv = clamp(iuv, 0.002, 0.998);
-        float d = length(iuv - cuv);
-
-        vec3 sharp = texture2D(uMap, cuv).rgb;
-        vec3 col = sharp;
-
-        if(uBlur > 0.5 && d > 0.0){
-          float radius = 0.015 + min(0.10, d * 0.22);
-          vec3 blurred = sampleBlur(cuv, radius);
-          // Soft blend across the 60° boundary so there is no hard square edge
-          float edgeBlend = smoothstep(0.0, 0.035, d);
-          float vignette = mix(1.0, 0.42, smoothstep(0.0, 0.30, d));
-          float outerFade = 1.0 - smoothstep(0.32, 0.58, d);
-          col = mix(sharp, blurred * vignette * outerFade, edgeBlend);
-        }
-
-        col = max(vec3(0.0), col * uBright + uLift);
-        gl_FragColor = vec4(col, 1.0);
-        #include <colorspace_fragment>
-      }
-    `,
-    depthTest: false,
-    depthWrite: false
-  });
-
+  const mat = new THREE.MeshBasicMaterial({ map:tex, depthTest:false, depthWrite:false });
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
   quad.renderOrder = -1;
   scene.add(quad);
@@ -438,7 +374,7 @@ function startVR(video, shared){
   let hudUntil = 0;
   function showHud(text){
     hctx.clearRect(0, 0, 680, 140);
-    hctx.fillStyle = 'rgba(12, 16, 26, 0.84)';
+    hctx.fillStyle = 'rgba(12, 16, 26, 0.85)';
     hctx.fillRect(0, 0, 680, 140);
     hctx.strokeStyle = '#4f8cff';
     hctx.lineWidth = 4;
@@ -447,10 +383,10 @@ function startVR(video, shared){
     hctx.font = 'bold 25px system-ui, sans-serif';
     text.split('\n').forEach((ln, idx) => hctx.fillText(ln, 20, 48 + idx * 38));
     hudTex.needsUpdate = true;
-    hudUntil = performance.now() + 4000;
+    hudUntil = performance.now() + 3800;
   }
 
-  /* ---------- Lights that follow the camera image (Restored!) ---------- */
+  /* ---------- Lights that follow the camera image ---------- */
   const hemi = new THREE.HemisphereLight(0xffffff, 0x666666, 1.0);
   const sun = new THREE.DirectionalLight(0xffffff, 1.0);
   scene.add(hemi, sun, sun.target);
@@ -481,27 +417,21 @@ function startVR(video, shared){
   scene.add(demo);
   let placed = false;
 
-  const spawned = new THREE.Group(); scene.add(spawned);
-  function spawn(shape, pos){
-    const geo = shape === 'cube' ? new THREE.BoxGeometry(.12, .12, .12) : new THREE.SphereGeometry(.07, 32, 16);
-    const m = new THREE.Mesh(geo, camMat(new THREE.Color().setHSL(Math.random(), .7, .55)));
-    m.position.copy(pos);
-    spawned.add(m);
-  }
-
   /* ---------- Light estimation from the video ---------- */
   const sc = document.createElement('canvas'); sc.width = 32; sc.height = 24;
   const sx = sc.getContext('2d', { willReadFrequently:true });
   const est = { tint:new THREE.Color(1, 1, 1), mean:.15, key:0, dir:new THREE.Vector3(.3, 1, .4).normalize(), grain:.03 };
   let lastSample = 0;
 
-  let trackMode = 0; // 0 = World-Locked Phone Gyro, 1 = Headset Passthrough, 2 = Fixed Screen
-  const trackNames = ['World-Locked (Phone Gyro)', 'Headset Passthrough', 'Fixed Screen (Horizon-Locked)'];
-  let projMode = 0;  // 0 = 60° + Ambilight Blur, 1 = 60° Sharp, 2 = Fill, 3 = Fit
-  const projNames = ['60° + Soft Blurred Edges', 'Real Size (Sharp Edge)', 'Fill View', 'Fit Screen'];
-  let dist = 3.0, zoom = 1.0, bright = 1.8, offX = 0;
+  // trackMode: 0 = Fixed Room Screen (default, never slides), 1 = Headset Passthrough, 2 = World-Locked Phone Gyro
+  let trackMode = 0;
+  const trackNames = ['Fixed Room Screen (Steady)', 'Headset Passthrough', 'World-Locked (Phone Gyro)'];
+  let rollLock = false; // Right Trigger toggles roll-leveling around screen center
+  let projMode = 0;     // 0 = Real Size (55°), 1 = Fill, 2 = Fit
+  const projNames = ['Real Size (1:1 POV)', 'Fill View', 'Fit Screen'];
+  let dist = 3.0, zoom = 1.0, bright = 1.20, offX = 0;
   let rot = 0;
-  let latency = 140;
+  let latency = 150;
   const prev = {};
 
   function sampleLight(now){
@@ -553,10 +483,10 @@ function startVR(video, shared){
     c.addEventListener('selectstart', () => {
       if(c.userData.hand === 'left'){
         shared.needRecenter = true;
-        showHud('Recentered Direction');
+        showHud('Centered Frame');
       }else{
-        const p = new THREE.Vector3(); c.getWorldPosition(p);
-        spawn('cube', p);
+        rollLock = !rollLock;
+        showHud('Horizon Roll-Stabilizer: ' + (rollLock ? 'ON' : 'OFF'));
       }
     });
     c.addEventListener('squeezestart', () => {
@@ -565,8 +495,8 @@ function startVR(video, shared){
         shared.needRecenter = true;
         showHud('Mode: ' + trackNames[trackMode] + '\nFOV: ' + Math.round(shared.camFov / zoom) + '° | Latency: ' + latency + ' ms');
       }else{
-        if(spawned.children.length) spawned.clear();
-        else demo.visible = !demo.visible;
+        demo.visible = !demo.visible;
+        showHud('3D AR Objects: ' + (demo.visible ? 'ON' : 'OFF'));
       }
     });
     scene.add(c);
@@ -618,25 +548,18 @@ function startVR(video, shared){
     const { tx, ty } = viewExtents();
     const needW = 2 * (tx * dist + .04), needH = 2 * (ty * dist + .01);
 
-    let Hd, Wd, pad = 1.0, blur = 0.0;
+    let Hd, Wd;
     if(projMode === 0){
-      // True 60° core + 2.1x blurred peripheral extension (no black square, no zoom!)
-      pad = 2.1; blur = 1.0;
-      Wd = 2 * dist * Math.tan(THREE.MathUtils.degToRad(shared.camFov) / 2) * zoom * pad;
-      Hd = Wd / A;
-    }else if(projMode === 1){
       Wd = 2 * dist * Math.tan(THREE.MathUtils.degToRad(shared.camFov) / 2) * zoom;
       Hd = Wd / A;
-    }else if(projMode === 2){
+    }else if(projMode === 1){
       Hd = Math.max(needH, needW / A) * zoom; Wd = Hd * A;
     }else{
       Hd = Math.min(needH, needW / A) * zoom; Wd = Hd * A;
     }
 
     if(odd) quad.scale.set(Hd, Wd, 1); else quad.scale.set(Wd, Hd, 1);
-    mat.uniforms.uPad.value = pad;
-    mat.uniforms.uBlur.value = blur;
-    mat.uniforms.uBright.value = bright;
+    mat.color.setScalar(bright);
   }
 
   const pressed = (k, down) => { const w = prev[k]; prev[k] = down; return down && !w; };
@@ -647,10 +570,12 @@ function startVR(video, shared){
   const qCap = new THREE.Quaternion(), qPhoneCap = new THREE.Quaternion();
   const qAlign = new THREE.Quaternion(), qSmooth = new THREE.Quaternion();
   const qRot = new THREE.Quaternion(), qEuler = new THREE.Euler(), qTarget = new THREE.Quaternion();
-  let fixedYaw = 0, fixedPos = new THREE.Vector3(0, 1.4, -3);
+  const qFixed = new THREE.Quaternion();
+  let fixedPos = new THREE.Vector3(0, 1.4, -3);
+  let smoothRoll = 0;
   let hasSmooth = false;
 
-  showHud('View: ' + projNames[projMode] + '\nMode: ' + trackNames[trackMode] + ' | FOV: ' + shared.camFov + '°');
+  showHud('Mode: ' + trackNames[trackMode] + '\nFOV: ' + shared.camFov + '° | Bright: ' + bright.toFixed(2));
 
   renderer.setAnimationLoop(() => {
     const now = performance.now();
@@ -676,63 +601,70 @@ function startVR(video, shared){
           placed = true;
         }
 
-        // Smooth 90Hz timestamp (prevents 30Hz snapping/judder)
         const tCap = now - latency;
         const hasGyro = sampleHist(shared.phoneHist, tCap, qPhoneCap);
 
         if(shared.needRecenter){
+          // Anchor directly in front of current head gaze (level horizon)
           const headYaw = getYaw(qNow);
+          qFixed.setFromAxisAngle(yAxis, headYaw);
+          fixedPos.set(offX, 0, -dist).applyQuaternion(qFixed).add(pNow);
+
           if(hasGyro){
             const phoneYaw = getYaw(qPhoneCap);
             qAlign.setFromAxisAngle(yAxis, headYaw - phoneYaw);
             qSmooth.copy(qAlign).multiply(qPhoneCap);
             hasSmooth = true;
           }
-          fixedYaw = headYaw;
-          fixedPos.set(offX, 0, -dist).applyAxisAngle(yAxis, fixedYaw).add(pNow);
           shared.needRecenter = false;
         }
 
-        qRot.setFromAxisAngle(zAxis, rot * Math.PI / 2);
-        let qActive = qCap;
-
-        if(trackMode === 0 && hasGyro){
-          qTarget.copy(qAlign).multiply(qPhoneCap);
-          if(!hasSmooth){
-            qSmooth.copy(qTarget); hasSmooth = true;
-          }else{
-            // Adaptive 1-Euro SLERP filter: removes hand shake when steady, responsive on deliberate turns
-            const angDiff = 2 * Math.acos(Math.min(1, Math.abs(qSmooth.dot(qTarget))));
-            const alpha = THREE.MathUtils.clamp(0.08 + angDiff * 12.0, 0.08, 0.65);
-            qSmooth.slerp(qTarget, alpha);
-          }
-          quad.quaternion.copy(qSmooth).multiply(qRot);
-          quad.position.set(offX, 0, -dist).applyQuaternion(qSmooth).add(pNow);
-          qActive = qSmooth;
-        }else if(trackMode === 2){
-          if(hasGyro){
-            qEuler.setFromQuaternion(qPhoneCap, 'YXZ');
-            const qLevel = new THREE.Quaternion().setFromAxisAngle(yAxis, fixedYaw);
-            const qRoll = new THREE.Quaternion().setFromAxisAngle(zAxis, qEuler.z);
-            qTarget.copy(qLevel).multiply(qRoll);
-            if(!hasSmooth){ qSmooth.copy(qTarget); hasSmooth = true; }
-            else qSmooth.slerp(qTarget, 0.18);
-            quad.quaternion.copy(qSmooth).multiply(qRot);
-            qActive = qSmooth;
-          }else{
-            qTarget.setFromAxisAngle(yAxis, fixedYaw);
-            quad.quaternion.copy(qTarget).multiply(qRot);
-            qActive = qTarget;
-          }
-          quad.position.copy(fixedPos);
+        // Optional roll-only stabilization around the center of the frame
+        if(rollLock && hasGyro){
+          qEuler.setFromQuaternion(qPhoneCap, 'YXZ');
+          let diff = qEuler.z - smoothRoll;
+          while(diff >  Math.PI) diff -= 2 * Math.PI;
+          while(diff < -Math.PI) diff += 2 * Math.PI;
+          smoothRoll += diff * 0.14;
         }else{
+          smoothRoll *= 0.85;
+        }
+
+        qRot.setFromAxisAngle(zAxis, rot * Math.PI / 2 + smoothRoll);
+        let qActive = qFixed;
+
+        if(trackMode === 0){
+          // Mode 0: Fixed Room Screen (Zero sliding, zero gyro wobble)
+          fixedPos.set(offX, 0, -dist).applyQuaternion(qFixed).add(pNow);
+          quad.position.copy(fixedPos);
+          quad.quaternion.copy(qFixed).multiply(qRot);
+          qActive = qFixed;
+        }else if(trackMode === 1){
+          // Mode 1: Headset Passthrough (phone strapped to front of Quest)
           sampleHist(headHist, tCap, qCap);
           quad.quaternion.copy(qCap).multiply(qRot);
           quad.position.set(offX, 0, -dist).applyQuaternion(qCap).add(pNow);
           qActive = qCap;
+        }else{
+          // Mode 2: World-Locked via Phone Gyro (if gyro available)
+          if(hasGyro){
+            qTarget.copy(qAlign).multiply(qPhoneCap);
+            if(!hasSmooth){ qSmooth.copy(qTarget); hasSmooth = true; }
+            else{
+              const angDiff = 2 * Math.acos(Math.min(1, Math.abs(qSmooth.dot(qTarget))));
+              const alpha = THREE.MathUtils.clamp(0.08 + angDiff * 10.0, 0.08, 0.55);
+              qSmooth.slerp(qTarget, alpha);
+            }
+            quad.quaternion.copy(qSmooth).multiply(qRot);
+            quad.position.set(offX, 0, -dist).applyQuaternion(qSmooth).add(pNow);
+            qActive = qSmooth;
+          }else{
+            quad.position.copy(fixedPos);
+            quad.quaternion.copy(qFixed).multiply(qRot);
+          }
         }
 
-        // Light estimation from video -> AR objects
+        // Light estimation -> AR objects
         sampleLight(now);
         const k = bright;
         hemi.color.copy(est.tint); hemi.groundColor.copy(est.tint).multiplyScalar(.5);
@@ -762,7 +694,7 @@ function startVR(video, shared){
             if(Math.abs(y) > .15) zoom = Math.max(.4, Math.min(3, zoom * (1 - y * .015)));
             if(Math.abs(x) > .15) dist = Math.max(.6, Math.min(8, dist + x * .02));
           }else{
-            if(Math.abs(y) > .15) bright = Math.max(.5, Math.min(5, bright * (1 - y * .018)));
+            if(Math.abs(y) > .15) bright = Math.max(.4, Math.min(4, bright * (1 - y * .015)));
             if(Math.abs(x) > .15) offX += x * .004;
           }
         }
@@ -772,7 +704,7 @@ function startVR(video, shared){
             showHud('Rotation: ' + (rot * 90) + '°');
           }
           if(gp.buttons[5] && pressed('rB', gp.buttons[5].pressed)){
-            projMode = (projMode + 1) % 4;
+            projMode = (projMode + 1) % 3;
             showHud('View: ' + projNames[projMode] + '\nFOV: ' + Math.round(shared.camFov / zoom) + '°');
           }
         }else{
@@ -786,8 +718,8 @@ function startVR(video, shared){
           }
         }
         if(gp.buttons[3] && pressed(h + 'S', gp.buttons[3].pressed)){
-          zoom = 1; dist = 3; bright = 1.8; offX = 0; placed = false; shared.needRecenter = true;
-          showHud('Recentered & Reset');
+          zoom = 1; dist = 3; bright = 1.20; offX = 0; placed = false; shared.needRecenter = true;
+          showHud('Recentered & Reset (55° | Bright 1.20)');
         }
       }
     }
