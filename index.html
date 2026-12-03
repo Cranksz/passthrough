@@ -10,8 +10,9 @@
   button,input{font-size:18px;padding:12px 16px;border-radius:10px;border:0;margin:6px 0}
   button{background:#4f8cff;color:#fff;width:100%}
   input{width:100%;box-sizing:border-box;background:#222;color:#fff;border:1px solid #444}
-  video{width:100%;border-radius:10px;background:#000;margin-top:10px}
-  #status{margin-top:10px;color:#9ad}
+  video.preview{width:100%;border-radius:10px;background:#000;margin-top:10px}
+  video.ghost{position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none}
+  #status{margin-top:10px;color:#9ad;white-space:pre-line}
   .hide{display:none}
   small{color:#999}
 </style>
@@ -51,51 +52,99 @@ const getCode = () => {
   return 'qcb-' + c;
 };
 
-// ---------- PHONE: send camera ----------
+/* =====================================================
+   PHONE: capture 0.5x lens, short exposure, high fps
+   ===================================================== */
 $('btnPhone').onclick = async () => {
   const id = getCode(); if(!id) return;
+
+  // Must run inside the tap (user gesture): go fullscreen + lock landscape so the stream is landscape
   try{
-    // 1) ask permission first so camera labels become readable
+    await document.documentElement.requestFullscreen();
+    await screen.orientation.lock('landscape');
+  }catch(e){}
+
+  try{
+    // 1) permission first so camera labels are readable
     const probe = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'environment' }, audio:false });
     const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
     probe.getTracks().forEach(t => t.stop());
 
-    // 2) pick the 0.5x / ultra-wide lens if the browser exposes it (iOS Safari, some Android)
-    const ultra = cams.find(d => /ultra/i.test(d.label) && !/front|user/i.test(d.label))
-               || cams.find(d => /0[.,]5|0\.5x/i.test(d.label) && !/front|user/i.test(d.label));
+    // 2) pick the 0.5x / ultra-wide lens if exposed (iOS Safari, some Android)
+    const back = d => !/front|user|facetime/i.test(d.label);
+    const ultra = cams.find(d => /ultra/i.test(d.label) && back(d))
+               || cams.find(d => /0[.,]5/i.test(d.label) && back(d));
 
-    const video = ultra
-      ? { deviceId:{ exact: ultra.deviceId }, width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30} }
-      : { facingMode:'environment', width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30} };
+    const base = { width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:60, min:30} };
+    const video = ultra ? { ...base, deviceId:{ exact: ultra.deviceId } }
+                        : { ...base, facingMode:'environment' };
     const stream = await navigator.mediaDevices.getUserMedia({ video, audio:false });
+    const track = stream.getVideoTracks()[0];
+    track.contentHint = 'motion';           // tell the encoder: keep framerate, not sharpness
 
-    // 3) Android Chrome often hides the ultra-wide behind the zoom control: set zoom to its minimum (0.5x)
-    let lens = ultra ? 'ultra-wide lens: ' + ultra.label : 'main lens';
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    let lens = ultra ? 'ultra-wide: ' + ultra.label : 'main lens';
+
+    // 3) Android Chrome: ultra-wide is usually the minimum zoom
     try{
-      const track = stream.getVideoTracks()[0];
-      const caps = track.getCapabilities ? track.getCapabilities() : {};
       if(caps.zoom && caps.zoom.min < 1){
         await track.applyConstraints({ advanced:[{ zoom: caps.zoom.min }] });
         lens = 'zoom ' + caps.zoom.min + 'x';
       }
     }catch(e){}
-    window.__lens = lens;
+
+    // 4) Motion blur = long shutter. Force a short exposure where the browser allows it.
+    let expo = 'auto exposure (browser does not expose manual controls - use bright light)';
+    try{
+      const adv = {};
+      if(caps.focusMode && caps.focusMode.includes('continuous')) adv.focusMode = 'continuous';
+      if(caps.exposureMode && caps.exposureMode.includes('manual') && caps.exposureTime){
+        // exposureTime unit in Chrome = 100 microseconds. Aim ~1/500 s (2 ms = 20), clamped to device range.
+        const t = Math.min(caps.exposureTime.max, Math.max(caps.exposureTime.min, 20));
+        adv.exposureMode = 'manual';
+        adv.exposureTime = t;
+        if(caps.iso) adv.iso = Math.min(caps.iso.max, Math.max(caps.iso.min, 1600)); // compensate brightness
+        expo = 'manual exposure ~1/' + Math.round(10000 / t) + ' s';
+      }else if(caps.exposureCompensation){
+        // fallback: darker target makes auto-exposure pick a faster shutter
+        adv.exposureCompensation = Math.max(caps.exposureCompensation.min, -1.5);
+        expo = 'auto exposure with negative compensation (shorter shutter)';
+      }
+      if(Object.keys(adv).length) await track.applyConstraints({ advanced:[adv] });
+    }catch(e){ expo = 'auto exposure (' + e.message + ')'; }
+
     $('menu').classList.add('hide');
-    const v = $('vid'); v.srcObject = stream; v.classList.remove('hide');
+    const v = $('vid'); v.className = 'preview'; v.srcObject = stream;
     status('Connecting to Quest...');
+
     const peer = new Peer();
     peer.on('open', () => {
       const call = peer.call(id, stream);
       call.on('close', () => status('Disconnected.'));
       call.on('error', e => status('Call error: ' + e));
-      status('Sending camera (' + window.__lens + ') to Quest. Mount phone on the front of the headset (landscape).' +
-             (window.__lens === 'main lens' ? ' Could not find a 0.5x lens in this browser, so using the main camera.' : ''));
+      // high bitrate, never drop fps to save bandwidth
+      setTimeout(() => {
+        try{
+          call.peerConnection.getSenders().forEach(async s => {
+            if(!s.track || s.track.kind !== 'video') return;
+            const p = s.getParameters(); p.encodings = p.encodings && p.encodings.length ? p.encodings : [{}];
+            p.encodings[0].maxBitrate = 10_000_000;
+            p.encodings[0].maxFramerate = 60;
+            p.degradationPreference = 'maintain-framerate';
+            await s.setParameters(p);
+          });
+        }catch(e){}
+      }, 1000);
+      status('Sending to Quest.\nLens: ' + lens + '\nExposure: ' + expo +
+             '\nMount the phone landscape on the front of the headset.');
     });
     peer.on('error', e => status('Error: ' + e.type + ' (is the Quest page open with the same code?)'));
   }catch(e){ status('Camera error: ' + e.message); }
 };
 
-// ---------- QUEST: receive + show in VR ----------
+/* =====================================================
+   QUEST: receive and fill the whole view
+   ===================================================== */
 $('btnQuest').onclick = () => {
   const id = getCode(); if(!id) return;
   $('menu').classList.add('hide');
@@ -105,61 +154,118 @@ $('btnQuest').onclick = () => {
   peer.on('call', call => {
     call.answer();
     call.on('stream', s => {
-      const v = $('vid'); v.srcObject = s; v.play().catch(()=>{});
-      status('Got video. Press ENTER VR below.');
+      // lowest possible playout delay = smoother, less laggy
+      try{ call.peerConnection.getReceivers().forEach(r => { r.playoutDelayHint = 0; r.jitterBufferTarget = 0; }); }catch(e){}
+      const v = $('vid'); v.className = 'ghost'; v.srcObject = s; v.play().catch(()=>{});
+      status('Got video. Press ENTER VR below.\n' +
+             'Left stick: up/down = zoom, left/right = distance\n' +
+             'Right stick: up/down = brightness, left/right = shift\n' +
+             'A/X = rotate 90deg   B/Y = reset');
       startVR(v);
     });
   });
 };
 
 function startVR(video){
-  const renderer = new THREE.WebGLRenderer({ antialias:true, alpha:false });
+  const renderer = new THREE.WebGLRenderer({ antialias:true });
   renderer.setPixelRatio(devicePixelRatio);
-  renderer.setSize(innerWidth, 200);
+  renderer.setSize(innerWidth, 160);
   renderer.xr.enabled = true;
+  renderer.xr.setFramebufferScaleFactor(1.0);
   renderer.setClearColor(0x000000);
   $('vrHolder').appendChild(renderer.domElement);
   $('vrHolder').appendChild(VRButton.createButton(renderer));
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(70, innerWidth/200, 0.05, 50);
+  const camera = new THREE.PerspectiveCamera(70, innerWidth/160, 0.05, 50);
   scene.add(camera);
 
   const tex = new THREE.VideoTexture(video);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
   const mat = new THREE.MeshBasicMaterial({ map:tex });
-  // 1x1 plane; width is set every frame from the real video aspect ratio so it never stretches
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
+  camera.add(quad);                       // head-locked
 
-  // head-locked screen; tweak with thumbsticks
-  let dist = 1.0, scale = 1.6, offX = 0, offY = 0;
-  camera.add(quad);
+  // state
+  let dist = 1.0;       // metres in front of eyes
+  let zoom = 1.0;       // 1 = exactly fills the view (cropped, no black bars); >1 zooms in, <1 shrinks
+  let bright = 1.0;
+  let offX = 0;
+  let rot = 0;          // quarter turns
+  let rotAuto = false;
+  const prev = {};
 
-  function place(){
-    quad.position.set(offX, offY, -dist);
-    const aspect = (video.videoWidth && video.videoHeight) ? video.videoWidth / video.videoHeight : 16/9;
-    quad.scale.set(scale * aspect, scale, 1);
+  function viewExtents(){
+    // real per-eye field of view of the headset, read from the projection matrices
+    let tx = 1.2, ty = 1.2;   // fallback ~ +-50 deg
+    try{
+      const cams = renderer.xr.getCamera().cameras;
+      if(cams && cams.length){
+        tx = 0; ty = 0;
+        for(const c of cams){
+          const m = c.projectionMatrix.elements;
+          tx = Math.max(tx, (m[8]+1)/m[0], (1-m[8])/m[0]);
+          ty = Math.max(ty, (m[9]+1)/m[5], (1-m[9])/m[5]);
+        }
+      }
+    }catch(e){}
+    return { tx, ty };
   }
-  place();
+
+  function layout(){
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if(!vw || !vh) return;
+
+    // phone sends a portrait picture -> turn it to landscape once, user can override with A/X
+    if(!rotAuto){ rotAuto = true; if(vh > vw) rot = 1; }
+
+    const a = vw / vh;                              // real video aspect (never changed -> no stretching)
+    const odd = rot % 2 === 1;
+    const A = odd ? 1 / a : a;                      // aspect of what the user actually sees
+
+    // size the headset view needs to be completely covered, at this distance (+ margin for eye offset)
+    const { tx, ty } = viewExtents();
+    const needW = 2 * (tx * dist + 0.04);
+    const needH = 2 * (ty * dist + 0.01);
+
+    // "cover": scale the picture until it fills BOTH width and height of the view
+    let Hd = Math.max(needH, needW / A) * zoom;
+    let Wd = Hd * A;
+
+    // quad local axes: after a quarter turn, local x is the displayed vertical
+    if(odd) quad.scale.set(Hd, Wd, 1); else quad.scale.set(Wd, Hd, 1);
+    quad.rotation.z = rot * Math.PI / 2;
+    quad.position.set(offX, 0, -dist);
+    mat.color.setScalar(bright);
+  }
+
+  function pressed(key, down){
+    const was = prev[key]; prev[key] = down; return down && !was;
+  }
 
   renderer.setAnimationLoop(() => {
     const session = renderer.xr.getSession();
     if(session){
       for(const src of session.inputSources){
-        const gp = src.gamepad; if(!gp || gp.axes.length < 4) continue;
-        const x = gp.axes[2], y = gp.axes[3];
-        if(src.handedness === 'left'){
-          // left stick: up/down = size, left/right = distance
-          if(Math.abs(y) > .15) scale = Math.max(.3, Math.min(6, scale - y*0.01));
-          if(Math.abs(x) > .15) dist  = Math.max(.3, Math.min(5, dist + x*0.01));
-        } else {
-          // right stick: move image left/right/up/down
-          if(Math.abs(x) > .15) offX += x*0.005;
-          if(Math.abs(y) > .15) offY -= y*0.005;
+        const gp = src.gamepad; if(!gp) continue;
+        const h = src.handedness;
+        if(gp.axes.length >= 4){
+          const x = gp.axes[2], y = gp.axes[3];
+          if(h === 'left'){
+            if(Math.abs(y) > .15) zoom = Math.max(.3, Math.min(4, zoom * (1 - y * 0.02)));
+            if(Math.abs(x) > .15) dist = Math.max(.4, Math.min(5, dist + x * 0.01));
+          }else{
+            if(Math.abs(y) > .15) bright = Math.max(.4, Math.min(4, bright * (1 - y * 0.02)));
+            if(Math.abs(x) > .15) offX += x * 0.003;
+          }
         }
+        if(gp.buttons[4] && pressed(h + 'A', gp.buttons[4].pressed)) rot = (rot + 1) % 4;
+        if(gp.buttons[5] && pressed(h + 'B', gp.buttons[5].pressed)){ zoom = 1; dist = 1; bright = 1; offX = 0; }
       }
-      place();
     }
+    layout();
     renderer.render(scene, camera);
   });
 }
