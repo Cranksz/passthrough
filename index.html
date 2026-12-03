@@ -23,7 +23,7 @@
 <div id="menu">
   <p>Open this same page on both devices, pick a role, and use the same code.</p>
   <input id="code" placeholder="Pairing code (e.g. 4821)" inputmode="numeric" maxlength="8">
-  <input id="fov" placeholder="Quest only: camera horizontal FOV in degrees (default 105)" inputmode="numeric" maxlength="3">
+  <input id="fov" placeholder="Quest only: camera horizontal FOV in degrees (default 69)" inputmode="numeric" maxlength="3">
   <button id="btnQuest">I'm the Quest (viewer) - start this first</button>
   <button id="btnPhone" style="background:#2a9d5c">I'm the phone (camera)</button>
   <small>Must be served over HTTPS (GitHub Pages, Netlify Drop, etc.) for camera + WebXR to work.</small>
@@ -201,14 +201,56 @@ function startVR(video){
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.minFilter = THREE.LinearFilter;
   tex.generateMipmaps = false;
-  const mat = new THREE.MeshBasicMaterial({ map:tex });
+  // the camera feed is the "passthrough": head-locked, drawn first, never hides 3D objects
+  const mat = new THREE.MeshBasicMaterial({ map:tex, depthTest:false, depthWrite:false });
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
+  quad.renderOrder = -1;
   camera.add(quad);                       // head-locked
 
+  /* ---------- AR layer: 3D objects fixed in the room (Quest tracks the headset, the phone rides on it) ---------- */
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x444455, 1.4));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(2, 4, 3); scene.add(sun);
+
+  const demo = new THREE.Group();          // demo objects, placed 1.5 m in front of you when you enter VR
+  const knot = new THREE.Mesh(new THREE.TorusKnotGeometry(.12, .04, 128, 16),
+                              new THREE.MeshStandardMaterial({ color:0xff5533, roughness:.3, metalness:.4 }));
+  const cube = new THREE.Mesh(new THREE.BoxGeometry(.2, .2, .2),
+                              new THREE.MeshStandardMaterial({ color:0x33aaff, roughness:.4 }));
+  cube.position.x = -.4;
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(.12, 32, 16),
+                              new THREE.MeshStandardMaterial({ color:0x55dd77, roughness:.3 }));
+  ball.position.x = .4;
+  demo.add(knot, cube, ball);
+  scene.add(demo);
+  let placed = false;
+
+  const spawned = new THREE.Group(); scene.add(spawned);
+  function spawn(shape, pos){
+    const geo = shape === 'cube' ? new THREE.BoxGeometry(.12, .12, .12) : new THREE.SphereGeometry(.07, 32, 16);
+    const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      color:new THREE.Color().setHSL(Math.random(), .7, .55), roughness:.4, metalness:.1 }));
+    m.position.copy(pos);
+    spawned.add(m);
+  }
+  for(let i = 0; i < 2; i++){
+    const c = renderer.xr.getController(i);
+    const tip = new THREE.Mesh(new THREE.BoxGeometry(.012, .012, .12),
+                               new THREE.MeshBasicMaterial({ color:0xffffff }));
+    tip.position.z = -.06; c.add(tip);
+    c.addEventListener('connected', e => { c.userData.hand = e.data.handedness; });
+    // trigger: drop an object where your hand is (left = sphere, right = cube); grip: clear them
+    c.addEventListener('selectstart', () => {
+      const p = new THREE.Vector3(); c.getWorldPosition(p);
+      spawn(c.userData.hand === 'left' ? 'sphere' : 'cube', p);
+    });
+    c.addEventListener('squeezestart', () => spawned.clear());
+    scene.add(c);
+  }
+
   // state
-  const camFov = Math.max(40, Math.min(170, parseFloat($('fov').value) || 105)); // phone lens horizontal FOV
+  const camFov = Math.max(40, Math.min(170, parseFloat($('fov').value) || 69)); // phone lens horizontal FOV
   let mode = 0;         // 0 = real size (true angular size of the lens), 1 = fill view (crops), 2 = fit (no crop)
-  let dist = 1.0;       // metres in front of eyes
+  let dist = 3.0;       // metres in front of eyes (far = less eye-convergence mismatch with the real world)
   let zoom = 1.0;
   let bright = 2.0;     // default boost, the short shutter makes the image dark
   let offX = 0;
@@ -287,7 +329,7 @@ function startVR(video){
             if(Math.abs(y) > .15) zoom = Math.max(.3, Math.min(4, zoom * (1 - y * 0.02)));
             if(Math.abs(x) > .15) dist = Math.max(.4, Math.min(5, dist + x * 0.01));
           }else{
-            if(Math.abs(y) > .15) bright = Math.max(.4, Math.min(4, bright * (1 - y * 0.02)));
+            if(Math.abs(y) > .15) bright = Math.max(.4, Math.min(8, bright * (1 - y * 0.02)));
             if(Math.abs(x) > .15) offX += x * 0.003;
           }
         }
