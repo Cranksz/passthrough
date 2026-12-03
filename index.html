@@ -23,12 +23,14 @@
 <div id="menu">
   <p>Open this same page on both devices, pick a role, and use the same code.</p>
   <input id="code" placeholder="Pairing code (e.g. 4821)" inputmode="numeric" maxlength="8">
+  <input id="fov" placeholder="Quest only: camera horizontal FOV in degrees (default 105)" inputmode="numeric" maxlength="3">
   <button id="btnQuest">I'm the Quest (viewer) - start this first</button>
   <button id="btnPhone" style="background:#2a9d5c">I'm the phone (camera)</button>
   <small>Must be served over HTTPS (GitHub Pages, Netlify Drop, etc.) for camera + WebXR to work.</small>
 </div>
 
 <div id="status"></div>
+<div id="tune"></div>
 <video id="vid" class="hide" autoplay playsinline muted></video>
 <div id="vrHolder"></div>
 
@@ -75,7 +77,8 @@ $('btnPhone').onclick = async () => {
     const ultra = cams.find(d => /ultra/i.test(d.label) && back(d))
                || cams.find(d => /0[.,]5/i.test(d.label) && back(d));
 
-    const base = { width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:60, min:30} };
+    // 4:3 uses the full sensor, so it is taller and fills the headset view much better than 16:9
+    const base = { width:{ideal:1280}, height:{ideal:960}, frameRate:{ideal:60, min:30} };
     const video = ultra ? { ...base, deviceId:{ exact: ultra.deviceId } }
                         : { ...base, facingMode:'environment' };
     const stream = await navigator.mediaDevices.getUserMedia({ video, audio:false });
@@ -99,12 +102,26 @@ $('btnPhone').onclick = async () => {
       const adv = {};
       if(caps.focusMode && caps.focusMode.includes('continuous')) adv.focusMode = 'continuous';
       if(caps.exposureMode && caps.exposureMode.includes('manual') && caps.exposureTime){
-        // exposureTime unit in Chrome = 100 microseconds. Aim ~1/500 s (2 ms = 20), clamped to device range.
-        const t = Math.min(caps.exposureTime.max, Math.max(caps.exposureTime.min, 20));
+        // exposureTime unit in Chrome = 100 microseconds. Start ~1/120 s (83): a balance of brightness and blur.
+        const t = Math.min(caps.exposureTime.max, Math.max(caps.exposureTime.min, 83));
         adv.exposureMode = 'manual';
         adv.exposureTime = t;
-        if(caps.iso) adv.iso = Math.min(caps.iso.max, Math.max(caps.iso.min, 1600)); // compensate brightness
-        expo = 'manual exposure ~1/' + Math.round(10000 / t) + ' s';
+        if(caps.iso) adv.iso = Math.min(caps.iso.max, Math.max(caps.iso.min, 3200));
+        expo = 'manual exposure ~1/' + Math.round(10000 / t) + ' s (live sliders below)';
+
+        // live sliders so you can trade blur against brightness without restarting
+        const tune = $('tune');
+        const mk = (label, min, max, val, step, key) => {
+          const wrap = document.createElement('div');
+          const lab = document.createElement('div'); lab.textContent = label;
+          const r = document.createElement('input');
+          r.type = 'range'; r.min = min; r.max = max; r.step = step; r.value = val; r.style.width = '100%';
+          r.oninput = () => track.applyConstraints({ advanced:[{ exposureMode:'manual', [key]: Number(r.value) }] }).catch(()=>{});
+          wrap.append(lab, r); tune.appendChild(wrap);
+        };
+        mk('Shutter: left = faster (less blur, darker)  /  right = slower (brighter, more blur)',
+           caps.exposureTime.min, Math.min(caps.exposureTime.max, 400), t, 1, 'exposureTime');
+        if(caps.iso) mk('ISO (brighter, grainier)', caps.iso.min, caps.iso.max, adv.iso, 1, 'iso');
       }else if(caps.exposureCompensation){
         // fallback: darker target makes auto-exposure pick a faster shutter
         adv.exposureCompensation = Math.max(caps.exposureCompensation.min, -1.5);
@@ -160,7 +177,7 @@ $('btnQuest').onclick = () => {
       status('Got video. Press ENTER VR below.\n' +
              'Left stick: up/down = zoom, left/right = distance\n' +
              'Right stick: up/down = brightness, left/right = shift\n' +
-             'A/X = rotate 90deg   B/Y = reset');
+             'A/X = rotate 90deg   B/Y = switch Real size / Fill / Fit   Stick press = reset');
       startVR(v);
     });
   });
@@ -189,9 +206,11 @@ function startVR(video){
   camera.add(quad);                       // head-locked
 
   // state
+  const camFov = Math.max(40, Math.min(170, parseFloat($('fov').value) || 105)); // phone lens horizontal FOV
+  let mode = 0;         // 0 = real size (true angular size of the lens), 1 = fill view (crops), 2 = fit (no crop)
   let dist = 1.0;       // metres in front of eyes
-  let zoom = 1.0;       // 1 = exactly fills the view (cropped, no black bars); >1 zooms in, <1 shrinks
-  let bright = 1.0;
+  let zoom = 1.0;
+  let bright = 2.0;     // default boost, the short shutter makes the image dark
   let offX = 0;
   let rot = 0;          // quarter turns
   let rotAuto = false;
@@ -230,9 +249,20 @@ function startVR(video){
     const needW = 2 * (tx * dist + 0.04);
     const needH = 2 * (ty * dist + 0.01);
 
-    // "cover": scale the picture until it fills BOTH width and height of the view
-    let Hd = Math.max(needH, needW / A) * zoom;
-    let Wd = Hd * A;
+    let Hd, Wd;
+    if(mode === 0){
+      // real size: the picture spans exactly the angle the phone lens saw, so nothing looks zoomed in or out
+      Wd = 2 * dist * Math.tan(THREE.MathUtils.degToRad(camFov) / 2) * zoom;
+      Hd = Wd / A;
+    }else if(mode === 1){
+      // fill: cover the whole view (crops the overflow)
+      Hd = Math.max(needH, needW / A) * zoom;
+      Wd = Hd * A;
+    }else{
+      // fit: whole picture visible, black bars if shapes differ
+      Hd = Math.min(needH, needW / A) * zoom;
+      Wd = Hd * A;
+    }
 
     // quad local axes: after a quarter turn, local x is the displayed vertical
     if(odd) quad.scale.set(Hd, Wd, 1); else quad.scale.set(Wd, Hd, 1);
@@ -262,7 +292,8 @@ function startVR(video){
           }
         }
         if(gp.buttons[4] && pressed(h + 'A', gp.buttons[4].pressed)) rot = (rot + 1) % 4;
-        if(gp.buttons[5] && pressed(h + 'B', gp.buttons[5].pressed)){ zoom = 1; dist = 1; bright = 1; offX = 0; }
+        if(gp.buttons[5] && pressed(h + 'B', gp.buttons[5].pressed)) mode = (mode + 1) % 3;
+        if(gp.buttons[3] && pressed(h + 'S', gp.buttons[3].pressed)){ zoom = 1; dist = 1; bright = 2; offX = 0; }
       }
     }
     layout();
