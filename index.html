@@ -55,10 +55,31 @@ const getCode = () => {
 $('btnPhone').onclick = async () => {
   const id = getCode(); if(!id) return;
   try{
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video:{ facingMode:'environment', width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30} },
-      audio:false
-    });
+    // 1) ask permission first so camera labels become readable
+    const probe = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'environment' }, audio:false });
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    probe.getTracks().forEach(t => t.stop());
+
+    // 2) pick the 0.5x / ultra-wide lens if the browser exposes it (iOS Safari, some Android)
+    const ultra = cams.find(d => /ultra/i.test(d.label) && !/front|user/i.test(d.label))
+               || cams.find(d => /0[.,]5|0\.5x/i.test(d.label) && !/front|user/i.test(d.label));
+
+    const video = ultra
+      ? { deviceId:{ exact: ultra.deviceId }, width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30} }
+      : { facingMode:'environment', width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30} };
+    const stream = await navigator.mediaDevices.getUserMedia({ video, audio:false });
+
+    // 3) Android Chrome often hides the ultra-wide behind the zoom control: set zoom to its minimum (0.5x)
+    let lens = ultra ? 'ultra-wide lens: ' + ultra.label : 'main lens';
+    try{
+      const track = stream.getVideoTracks()[0];
+      const caps = track.getCapabilities ? track.getCapabilities() : {};
+      if(caps.zoom && caps.zoom.min < 1){
+        await track.applyConstraints({ advanced:[{ zoom: caps.zoom.min }] });
+        lens = 'zoom ' + caps.zoom.min + 'x';
+      }
+    }catch(e){}
+    window.__lens = lens;
     $('menu').classList.add('hide');
     const v = $('vid'); v.srcObject = stream; v.classList.remove('hide');
     status('Connecting to Quest...');
@@ -67,7 +88,8 @@ $('btnPhone').onclick = async () => {
       const call = peer.call(id, stream);
       call.on('close', () => status('Disconnected.'));
       call.on('error', e => status('Call error: ' + e));
-      status('Sending camera to Quest. Mount phone on the front of the headset (landscape).');
+      status('Sending camera (' + window.__lens + ') to Quest. Mount phone on the front of the headset (landscape).' +
+             (window.__lens === 'main lens' ? ' Could not find a 0.5x lens in this browser, so using the main camera.' : ''));
     });
     peer.on('error', e => status('Error: ' + e.type + ' (is the Quest page open with the same code?)'));
   }catch(e){ status('Camera error: ' + e.message); }
@@ -106,7 +128,8 @@ function startVR(video){
   const tex = new THREE.VideoTexture(video);
   tex.colorSpace = THREE.SRGBColorSpace;
   const mat = new THREE.MeshBasicMaterial({ map:tex });
-  const quad = new THREE.Mesh(new THREE.PlaneGeometry(16/9, 1), mat);
+  // 1x1 plane; width is set every frame from the real video aspect ratio so it never stretches
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
 
   // head-locked screen; tweak with thumbsticks
   let dist = 1.0, scale = 1.6, offX = 0, offY = 0;
@@ -114,7 +137,8 @@ function startVR(video){
 
   function place(){
     quad.position.set(offX, offY, -dist);
-    quad.scale.set(scale, scale, 1);
+    const aspect = (video.videoWidth && video.videoHeight) ? video.videoWidth / video.videoHeight : 16/9;
+    quad.scale.set(scale * aspect, scale, 1);
   }
   place();
 
