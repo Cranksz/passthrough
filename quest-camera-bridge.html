@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quest Camera Bridge</title>
+<style>
+  body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:20px;max-width:560px}
+  h1{font-size:20px}
+  button,input{font-size:18px;padding:12px 16px;border-radius:10px;border:0;margin:6px 0}
+  button{background:#4f8cff;color:#fff;width:100%}
+  input{width:100%;box-sizing:border-box;background:#222;color:#fff;border:1px solid #444}
+  video{width:100%;border-radius:10px;background:#000;margin-top:10px}
+  #status{margin-top:10px;color:#9ad}
+  .hide{display:none}
+  small{color:#999}
+</style>
+</head>
+<body>
+<h1>Quest Camera Bridge</h1>
+
+<div id="menu">
+  <p>Open this same page on both devices, pick a role, and use the same code.</p>
+  <input id="code" placeholder="Pairing code (e.g. 4821)" inputmode="numeric" maxlength="8">
+  <button id="btnQuest">I'm the Quest (viewer) - start this first</button>
+  <button id="btnPhone" style="background:#2a9d5c">I'm the phone (camera)</button>
+  <small>Must be served over HTTPS (GitHub Pages, Netlify Drop, etc.) for camera + WebXR to work.</small>
+</div>
+
+<div id="status"></div>
+<video id="vid" class="hide" autoplay playsinline muted></video>
+<div id="vrHolder"></div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+const $ = id => document.getElementById(id);
+const status = t => $('status').textContent = t;
+const getCode = () => {
+  const c = $('code').value.trim();
+  if(!c){ status('Enter a pairing code first.'); return null; }
+  return 'qcb-' + c;
+};
+
+// ---------- PHONE: send camera ----------
+$('btnPhone').onclick = async () => {
+  const id = getCode(); if(!id) return;
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video:{ facingMode:'environment', width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30} },
+      audio:false
+    });
+    $('menu').classList.add('hide');
+    const v = $('vid'); v.srcObject = stream; v.classList.remove('hide');
+    status('Connecting to Quest...');
+    const peer = new Peer();
+    peer.on('open', () => {
+      const call = peer.call(id, stream);
+      call.on('close', () => status('Disconnected.'));
+      call.on('error', e => status('Call error: ' + e));
+      status('Sending camera to Quest. Mount phone on the front of the headset (landscape).');
+    });
+    peer.on('error', e => status('Error: ' + e.type + ' (is the Quest page open with the same code?)'));
+  }catch(e){ status('Camera error: ' + e.message); }
+};
+
+// ---------- QUEST: receive + show in VR ----------
+$('btnQuest').onclick = () => {
+  const id = getCode(); if(!id) return;
+  $('menu').classList.add('hide');
+  status('Waiting for phone... code: ' + id.slice(4));
+  const peer = new Peer(id);
+  peer.on('error', e => status('Error: ' + e.type + (e.type==='unavailable-id' ? ' (code in use, pick another)' : '')));
+  peer.on('call', call => {
+    call.answer();
+    call.on('stream', s => {
+      const v = $('vid'); v.srcObject = s; v.play().catch(()=>{});
+      status('Got video. Press ENTER VR below.');
+      startVR(v);
+    });
+  });
+};
+
+function startVR(video){
+  const renderer = new THREE.WebGLRenderer({ antialias:true, alpha:false });
+  renderer.setPixelRatio(devicePixelRatio);
+  renderer.setSize(innerWidth, 200);
+  renderer.xr.enabled = true;
+  renderer.setClearColor(0x000000);
+  $('vrHolder').appendChild(renderer.domElement);
+  $('vrHolder').appendChild(VRButton.createButton(renderer));
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(70, innerWidth/200, 0.05, 50);
+  scene.add(camera);
+
+  const tex = new THREE.VideoTexture(video);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.MeshBasicMaterial({ map:tex });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(16/9, 1), mat);
+
+  // head-locked screen; tweak with thumbsticks
+  let dist = 1.0, scale = 1.6, offX = 0, offY = 0;
+  camera.add(quad);
+
+  function place(){
+    quad.position.set(offX, offY, -dist);
+    quad.scale.set(scale, scale, 1);
+  }
+  place();
+
+  renderer.setAnimationLoop(() => {
+    const session = renderer.xr.getSession();
+    if(session){
+      for(const src of session.inputSources){
+        const gp = src.gamepad; if(!gp || gp.axes.length < 4) continue;
+        const x = gp.axes[2], y = gp.axes[3];
+        if(src.handedness === 'left'){
+          // left stick: up/down = size, left/right = distance
+          if(Math.abs(y) > .15) scale = Math.max(.3, Math.min(6, scale - y*0.01));
+          if(Math.abs(x) > .15) dist  = Math.max(.3, Math.min(5, dist + x*0.01));
+        } else {
+          // right stick: move image left/right/up/down
+          if(Math.abs(x) > .15) offX += x*0.005;
+          if(Math.abs(y) > .15) offY -= y*0.005;
+        }
+      }
+      place();
+    }
+    renderer.render(scene, camera);
+  });
+}
+</script>
+</body>
+</html>
