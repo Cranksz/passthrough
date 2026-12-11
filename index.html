@@ -449,7 +449,7 @@ $('btnQuest').onclick = () => {
              '• Right B: View Size (Real Size / Fill = no border but zoomed / Fit) | Right A: Rotate 90°\n' +
              '• Right Stick: Up/Down = Brightness, Left/Right = Shift\n' +
              '• Left Stick: Up/Down = FOV/Scale, Left/Right = Distance\n' +
-             '• Left X / Y: Latency comp (-10 / +10 ms) | Right Grip: Show/Hide 3D AR objects');
+             '• Left X / Y: Latency comp (-10 / +10 ms) | Right Grip: 3D AR objects: Quest 6DoF (phone on headset) / Phone gyro 3DoF / OFF');
       startVR(v, shared);
     });
   });
@@ -510,6 +510,24 @@ function startVR(video, shared){
   quad.frustumCulled = false;
   scene.add(quad);
 
+  /* ---------- AR layer ----------
+     The 3D objects are rendered from the PHONE CAMERA's own viewpoint (same FOV, same pose) into a texture,
+     and that texture is drawn on top of the video. So the objects stay anchored in the real scene
+     (they move/parallax with the video) instead of sticking to the virtual screen. */
+  const arScene = new THREE.Scene();
+  const arCam = new THREE.PerspectiveCamera(50, .75, .05, 60);
+  const arRT = new THREE.WebGLRenderTarget(512, 512, { samples:4, colorSpace:THREE.SRGBColorSpace });
+  const ovMat = new THREE.MeshBasicMaterial({
+    map:arRT.texture, transparent:true, depthTest:false, depthWrite:false,
+    blending:THREE.CustomBlending, blendEquation:THREE.AddEquation,
+    blendSrc:THREE.OneFactor, blendDst:THREE.OneMinusSrcAlphaFactor   // texture is premultiplied
+  });
+  const overlay = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), ovMat);
+  overlay.position.z = 0.001;
+  overlay.renderOrder = 0;
+  overlay.frustumCulled = false;
+  quad.add(overlay);   // child of the video quad: always the same size, rotation and placement as the video
+
   /* ---------- Floating VR Status HUD ---------- */
   const hudCanvas = document.createElement('canvas');
   hudCanvas.width = 680; hudCanvas.height = 140;
@@ -540,12 +558,11 @@ function startVR(video, shared){
   /* ---------- Lights that follow the camera image ---------- */
   const hemi = new THREE.HemisphereLight(0xffffff, 0x666666, 1.0);
   const sun = new THREE.DirectionalLight(0xffffff, 1.0);
-  scene.add(hemi, sun, sun.target);
+  arScene.add(hemi, sun, sun.target);
   const grainU = { value: 0.03 }, timeU = { value: 0 };
 
   function camMat(color, rough = .4, metal = .1){
     const m = new THREE.MeshStandardMaterial({ color, roughness:rough, metalness:metal });
-    m.transparent = true; // drawn after the video quad, so objects stay visible
     m.onBeforeCompile = sh => {
       sh.uniforms.uGrain = grainU; sh.uniforms.uTime = timeU;
       sh.fragmentShader = 'uniform float uGrain; uniform float uTime;\n' + sh.fragmentShader.replace(
@@ -567,8 +584,9 @@ function startVR(video, shared){
   ball.position.x = .4;
   [knot, cube, ball].forEach(m => { m.renderOrder = 1; });
   demo.add(knot, cube, ball);
-  scene.add(demo);
-  let placed = false;
+  arScene.add(demo);
+  let arSource = 1; // 0 = off, 1 = Quest 6DoF (phone strapped to headset), 2 = phone gyro (3DoF)
+  const arNames = ['OFF', 'Quest 6DoF (phone on headset)', 'Phone gyro (3DoF)'];
 
   /* ---------- Light estimation from the video ---------- */
   const sc = document.createElement('canvas'); sc.width = 32; sc.height = 24;
@@ -624,7 +642,6 @@ function startVR(video, shared){
       const tU = a >= 1 ? tl : tl * a;
       const tV = a >= 1 ? tl / a : tl;
       dx = (u - .5) * 2 * tU; dy = -(v - .5) * 2 * tV; dz = -1;
-      for(let k = 0; k < rot; k++){ const t = dx; dx = -dy; dy = t; }
     }
     est.lightLocal = new THREE.Vector3(dx, dy, dz).normalize();
     est.grain = .012 + .07 * Math.pow(1 - Math.min(1, mean * bright * 3), 2);
@@ -652,8 +669,10 @@ function startVR(video, shared){
         shared.needRecenter = true;
         showHud('Mode: ' + trackNames[trackMode] + '\nFOV: ' + Math.round(shared.camFov / zoom) + '° | Latency: ' + latency + ' ms');
       }else{
-        demo.visible = !demo.visible;
-        showHud('3D AR Objects: ' + (demo.visible ? 'ON' : 'OFF'));
+        arSource = (arSource + 1) % 3;
+        demo.visible = arSource !== 0;
+        shared.needRecenter = true;
+        showHud('3D AR Objects:\n' + arNames[arSource]);
       }
     });
     scene.add(c);
@@ -675,6 +694,18 @@ function startVR(video, shared){
     }
     out.copy(a.q);
     return true;
+  }
+
+  function sampleHeadPos(t, out){
+    if(!headHist.length) return;
+    let a = headHist[0];
+    if(t <= a.t){ out.copy(a.p); return; }
+    for(let i = 1; i < headHist.length; i++){
+      const b = headHist[i];
+      if(b.t >= t){ out.copy(a.p).lerp(b.p, (t - a.t) / Math.max(1e-6, b.t - a.t)); return; }
+      a = b;
+    }
+    out.copy(a.p);
   }
 
   function getYaw(q){
@@ -722,6 +753,40 @@ function startVR(video, shared){
     bgMat.color.copy(bgCol).multiplyScalar(0.22 * bright);
   }
 
+  let arKey = '';
+  function updateARCamera(){
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if(!vw || !vh) return false;
+    const key = vw + 'x' + vh + '@' + shared.camFov;
+    if(key !== arKey){
+      arKey = key;
+      const a = vw / vh;
+      const tl = Math.tan(THREE.MathUtils.degToRad(shared.camFov) / 2);   // long side half-tangent
+      const tV = a >= 1 ? tl / a : tl;
+      arCam.fov = THREE.MathUtils.radToDeg(2 * Math.atan(tV));
+      arCam.aspect = a;
+      arCam.updateProjectionMatrix();
+      const L = 1024;
+      arRT.setSize(a >= 1 ? L : Math.round(L * a), a >= 1 ? Math.round(L / a) : L);
+    }
+    return true;
+  }
+
+  function renderAR(){
+    if(!updateARCamera()) return;
+    arCam.position.copy(pAr);
+    arCam.quaternion.copy(qAr);
+    arCam.updateMatrixWorld(true);
+    const prevRT = renderer.getRenderTarget(), xrOn = renderer.xr.enabled;
+    renderer.xr.enabled = false;          // render with arCam, not with the headset camera
+    renderer.setRenderTarget(arRT);
+    renderer.setClearColor(0x000000, 0);
+    renderer.render(arScene, arCam);
+    renderer.setRenderTarget(prevRT);
+    renderer.setClearColor(0x000000, 1);
+    renderer.xr.enabled = xrOn;
+  }
+
   const pressed = (k, down) => { const w = prev[k]; prev[k] = down; return down && !w; };
 
   const yAxis = new THREE.Vector3(0, 1, 0);
@@ -733,6 +798,8 @@ function startVR(video, shared){
   const qFixed = new THREE.Quaternion();
   const fixedPos = new THREE.Vector3(0, 1.4, -3);
   const tmpV = new THREE.Vector3();
+  const arAnchor = new THREE.Vector3(), pCapPos = new THREE.Vector3(), pAr = new THREE.Vector3();
+  const qAr = new THREE.Quaternion(), qArBase = new THREE.Quaternion(), qArRoll = new THREE.Quaternion();
   let smoothRoll = 0;
   let hasSmooth = false;
 
@@ -758,7 +825,7 @@ function startVR(video, shared){
       if(xc.cameras && xc.cameras.length){
         xc.getWorldQuaternion(qNow);
         xc.getWorldPosition(pNow);
-        headHist.push({ t: now, q: qNow.clone() });
+        headHist.push({ t: now, q: qNow.clone(), p: pNow.clone() });
         while(headHist.length && now - headHist[0].t > 1500) headHist.shift();
 
         // Backdrop always fills the entire view -> no black frame anywhere
@@ -768,19 +835,16 @@ function startVR(video, shared){
         bgQuad.position.set(0, 0, -BD).applyQuaternion(qNow).add(pNow);
         bgQuad.quaternion.copy(qNow);
 
-        if(!placed){
-          const d = new THREE.Vector3(); xc.getWorldDirection(d);
-          d.y = 0; d.normalize();
-          demo.position.copy(pNow).addScaledVector(d, 1.5);
-          demo.position.y = pNow.y - .1;
-          placed = true;
-        }
-
         const tCap = now - latency;
         const hasGyro = sampleHist(shared.phoneHist, tCap, qPhoneCap);
 
         if(shared.needRecenter){
           const headYaw = getYaw(qNow);
+          // (re)place the 3D objects 1.5 m in front of the head and remember where the AR camera is anchored
+          tmpV.set(-Math.sin(headYaw), 0, -Math.cos(headYaw));
+          demo.position.copy(pNow).addScaledVector(tmpV, 1.5);
+          demo.position.y = pNow.y - .1;
+          arAnchor.copy(pNow);
           qFixed.setFromAxisAngle(yAxis, headYaw);
           fixedPos.set(offX, 0, -dist).applyQuaternion(qFixed).add(pNow);
 
@@ -835,6 +899,16 @@ function startVR(video, shared){
           }
         }
 
+        // AR camera pose = the phone camera's pose (so objects behave like real objects in the video)
+        sampleHist(headHist, tCap, qCap);
+        sampleHeadPos(tCap, pCapPos);
+        qArRoll.setFromAxisAngle(zAxis, rot * Math.PI / 2);   // the video frame is turned 'rot' quarter-turns from upright
+        if(arSource === 2 && hasGyro){ qArBase.copy(qAlign).multiply(qPhoneCap); pAr.copy(arAnchor); }
+        else{ qArBase.copy(qCap); pAr.copy(pCapPos); }
+        qAr.copy(qArBase).multiply(qArRoll);
+        demo.visible = arSource !== 0;
+        if(arSource !== 0) renderAR();
+
         sampleLight(now);
         const k = bright;
         hemi.color.copy(est.tint); hemi.groundColor.copy(est.tint).multiplyScalar(.5);
@@ -842,9 +916,9 @@ function startVR(video, shared){
         sun.color.copy(est.tint);
         sun.intensity = Math.min(6, 6 * est.key * k);
         if(est.lightLocal){
-          est.dir.lerp(tmpV.copy(est.lightLocal).applyQuaternion(qActive), .2).normalize();
-          sun.position.copy(pNow).addScaledVector(est.dir, 5);
-          sun.target.position.copy(pNow);
+          est.dir.lerp(tmpV.copy(est.lightLocal).applyQuaternion(qAr), .2).normalize();
+          sun.position.copy(pAr).addScaledVector(est.dir, 5);
+          sun.target.position.copy(pAr);
         }
         grainU.value += (est.grain - grainU.value) * .2;
 
@@ -888,7 +962,7 @@ function startVR(video, shared){
           }
         }
         if(gp.buttons[3] && pressed(h + 'S', gp.buttons[3].pressed)){
-          zoom = 1; dist = 3; bright = 1.20; offX = 0; placed = false; shared.needRecenter = true;
+          zoom = 1; dist = 3; bright = 1.20; offX = 0; shared.needRecenter = true;
           showHud('Recentered & Reset (' + shared.camFov + '° | Bright 1.20)');
         }
       }
