@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Quest Camera Bridge (55° Fixed & Steady)</title>
+<title>Quest Camera Bridge (Portrait, Realistic POV)</title>
 <style>
   body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:18px;max-width:560px}
   h1{font-size:20px;margin-top:0}
   button,input,select{font-size:17px;padding:11px 14px;border-radius:10px;border:0;margin:6px 0;width:100%;box-sizing:border-box}
   button{background:#4f8cff;color:#fff;font-weight:600}
   input,select{background:#222;color:#fff;border:1px solid #444}
-  .preview{width:100%;border-radius:10px;background:#000;margin-top:10px}
+  .preview{width:100%;max-height:58vh;object-fit:contain;border-radius:10px;background:#000;margin-top:10px}
   video.ghost{position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none}
   #status{margin-top:10px;color:#9ad;white-space:pre-line;font-size:14px;line-height:1.4}
   .hide{display:none}
@@ -25,14 +25,14 @@
   <p>Open this page on both devices, use the same pairing code, and start Quest first.</p>
   <input id="code" placeholder="Pairing code (e.g. 4821)" inputmode="numeric" maxlength="8">
 
-  <label for="lensChoice">Phone Lens (Samsung A22):</label>
+  <label for="lensChoice">Phone Lens (Samsung A22) - held vertically (portrait):</label>
   <select id="lensChoice">
-    <option value="main" selected>Main 1x (55° FOV, 4:3 tall view - Recommended)</option>
-    <option value="ultra">Ultrawide 0.5x (~98° FOV - needs bright light)</option>
+    <option value="main" selected>Main 1x (~65° long side, 3:4 portrait - Recommended)</option>
+    <option value="ultra">Ultrawide 0.5x (~105° long side - needs bright light)</option>
   </select>
 
-  <label for="fov">Quest manual FOV override (blank = 55° Main / 98° Ultra):</label>
-  <input id="fov" placeholder="Auto (55 for Main / 98 for Ultrawide)" inputmode="numeric" maxlength="3">
+  <label for="fov">Quest manual FOV override, long side of the image (blank = 65° Main / 105° Ultra):</label>
+  <input id="fov" placeholder="Auto" inputmode="numeric" maxlength="3">
 
   <button id="btnQuest">1. I'm the Quest (viewer) - start first</button>
   <button id="btnPhone" style="background:#2a9d5c">2. I'm the Phone (Samsung A22 camera)</button>
@@ -64,8 +64,11 @@ const getCode = () => {
   return 'qcb-' + c;
 };
 
+const FOV_MAIN = 65;   // long-side FOV of the 4:3 main camera
+const FOV_ULTRA = 105; // long-side FOV of the ultrawide camera
+
 /* =====================================================
-   PHONE (Samsung A22: 960x720 4:3 Smooth + Neutral Exposure)
+   PHONE (Samsung A22, PORTRAIT 720x960)
    ===================================================== */
 $('btnPhone').onclick = async () => {
   const id = getCode(); if(!id) return;
@@ -78,7 +81,9 @@ $('btnPhone').onclick = async () => {
 
   try{
     await document.documentElement.requestFullscreen();
-    await screen.orientation.lock('landscape');
+  }catch(e){}
+  try{
+    await screen.orientation.lock('portrait');
   }catch(e){}
 
   try{
@@ -90,8 +95,8 @@ $('btnPhone').onclick = async () => {
     const back = d => !/front|user|facetime/i.test(d.label);
     const ultraCam = cams.find(d => /ultra|0[.,]5/i.test(d.label) && back(d));
 
-    // 960x720 (4:3): tall vertical FOV + fast steady 30fps encoding over Wi-Fi
-    const base = { width:{ideal:960}, height:{ideal:720}, frameRate:{ideal:30, max:30} };
+    // Portrait 3:4 (720 wide x 960 tall), steady 30fps
+    const base = { width:{ideal:720}, height:{ideal:960}, frameRate:{ideal:30, max:30} };
     const videoConstraints = (wantUltra && ultraCam)
       ? { ...base, deviceId:{ exact: ultraCam.deviceId } }
       : { ...base, facingMode:'environment' };
@@ -101,21 +106,21 @@ $('btnPhone').onclick = async () => {
     if('contentHint' in track) track.contentHint = 'motion';
 
     const caps = track.getCapabilities ? track.getCapabilities() : {};
-    let detectedFov = 55;
-    let lensLabel = 'Main 1x (55°)';
+    let detectedFov = FOV_MAIN;
+    let lensLabel = 'Main 1x (~' + FOV_MAIN + '° long side)';
 
     if(wantUltra){
       if(ultraCam){
-        detectedFov = 98;
-        lensLabel = 'Ultrawide (' + (ultraCam.label || '0.5x') + ', ~98°)';
+        detectedFov = FOV_ULTRA;
+        lensLabel = 'Ultrawide (' + (ultraCam.label || '0.5x') + ', ~' + FOV_ULTRA + '°)';
       }else if(caps.zoom && caps.zoom.min < 1){
         try{
           await track.applyConstraints({ advanced:[{ zoom: caps.zoom.min }] });
-          detectedFov = 98;
-          lensLabel = 'Ultrawide zoom ' + caps.zoom.min + 'x (~98°)';
+          detectedFov = FOV_ULTRA;
+          lensLabel = 'Ultrawide zoom ' + caps.zoom.min + 'x (~' + FOV_ULTRA + '°)';
         }catch(e){}
       }else{
-        lensLabel = 'Main 1x (browser hid 0.5x lens, using 55°)';
+        lensLabel = 'Main 1x (browser hid 0.5x lens, using ' + FOV_MAIN + '°)';
       }
     }
 
@@ -164,6 +169,9 @@ $('btnPhone').onclick = async () => {
     prevVid.className = 'preview';
     prevVid.srcObject = stream;
     await prevVid.play().catch(()=>{});
+
+    const st = track.getSettings ? track.getSettings() : {};
+    const resLabel = (st.width && st.height) ? (st.width + 'x' + st.height + (st.width < st.height ? ' (portrait)' : ' (landscape!)')) : 'unknown';
 
     $('menu').classList.add('hide');
     status('Connecting to Quest...');
@@ -249,8 +257,9 @@ $('btnPhone').onclick = async () => {
       dataConn.on('open', () => {
         dataConn.send({ type:'meta', fov: detectedFov });
         setTimeout(() => {
-          status('Streaming to Quest.\n' +
+          status('Streaming to Quest. Hold the phone VERTICALLY.\n' +
                  'Lens: ' + lensLabel + '\n' +
+                 'Video: ' + resLabel + '\n' +
                  'Exposure: ' + expo + '\n' +
                  'IMU: ' + imuMode);
         }, 400);
@@ -269,8 +278,10 @@ $('btnPhone').onclick = async () => {
 };
 
 /* =====================================================
-   QUEST (Sharp 55° Frame + Steady Anchor + Light Est)
+   QUEST (portrait frame, realistic POV, no black frame)
    ===================================================== */
+let vrStarted = false;
+
 $('btnQuest').onclick = () => {
   const id = getCode(); if(!id) return;
   $('menu').classList.add('hide');
@@ -278,8 +289,8 @@ $('btnQuest').onclick = () => {
 
   const manualFov = parseFloat($('fov').value);
   const shared = {
-    camFov: (!isNaN(manualFov) && manualFov >= 35 && manualFov <= 160) ? manualFov : 55,
-    hasManualFov: !isNaN(manualFov),
+    camFov: (!isNaN(manualFov) && manualFov >= 35 && manualFov <= 160) ? manualFov : FOV_MAIN,
+    hasManualFov: !isNaN(manualFov) && manualFov >= 35 && manualFov <= 160,
     needRecenter: true,
     phoneHist: []
   };
@@ -319,15 +330,18 @@ $('btnQuest').onclick = () => {
       v.srcObject = s;
       v.play().catch(()=>{});
 
+      if(vrStarted) return;
+      vrStarted = true;
+
       status('Video ready! Press ENTER VR below.\n\n' +
              'CONTROLS IN VR:\n' +
-             '• Left Trigger (or Stick Press): Snap frame back to center\n' +
+             '• Left Trigger (or Stick Press): Recenter\n' +
              '• Left Grip: Switch Mode:\n' +
-             '    1) Fixed Room Screen (default - rock solid, zero drift)\n' +
-             '    2) Headset Passthrough (if phone is strapped to Quest)\n' +
+             '    1) Fixed Room Screen\n' +
+             '    2) Headset Passthrough (default - phone strapped to Quest, realistic POV)\n' +
              '    3) World-Locked (Phone Gyro)\n' +
-             '• Right Trigger: Toggle Horizon Roll-Stabilizer ON/OFF (keeps horizon level when tilting phone)\n' +
-             '• Right B: View Size (55° Real Size / Fill / Fit) | Right A: Rotate 90°\n' +
+             '• Right Trigger: Horizon Roll-Stabilizer ON/OFF\n' +
+             '• Right B: View Size (Real Size / Fill / Fit) | Right A: Rotate 90°\n' +
              '• Right Stick: Up/Down = Brightness, Left/Right = Shift\n' +
              '• Left Stick: Up/Down = FOV/Scale, Left/Right = Distance\n' +
              '• Left X / Y: Latency comp (-10 / +10 ms) | Right Grip: Show/Hide 3D AR objects');
@@ -349,16 +363,53 @@ function startVR(video, shared){
   const camera = new THREE.PerspectiveCamera(70, innerWidth/180, 0.05, 50);
   scene.add(camera);
 
-  /* ---------- Clean Sharp Video Screen ---------- */
+  /* ---------- Backdrop: blurred colours of the live image, fills the whole view (no black) ---------- */
+  const bgCanvas = document.createElement('canvas');
+  bgCanvas.width = 16; bgCanvas.height = 16;
+  const bgCtx = bgCanvas.getContext('2d');
+  bgCtx.fillStyle = '#202020'; bgCtx.fillRect(0, 0, 16, 16);
+  const bgTex = new THREE.CanvasTexture(bgCanvas);
+  bgTex.colorSpace = THREE.SRGBColorSpace;
+  bgTex.minFilter = THREE.LinearFilter;
+  bgTex.magFilter = THREE.LinearFilter;
+  bgTex.generateMipmaps = false;
+  const bgMat = new THREE.MeshBasicMaterial({ map:bgTex, depthTest:false, depthWrite:false });
+  const bgQuad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), bgMat);
+  bgQuad.renderOrder = -3;
+  bgQuad.frustumCulled = false;
+  scene.add(bgQuad);
+  let lastBg = 0;
+
+  /* ---------- Video screen with soft feathered edges ---------- */
   const tex = new THREE.VideoTexture(video);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.minFilter = THREE.LinearFilter;
   tex.magFilter = THREE.LinearFilter;
   tex.generateMipmaps = false;
 
-  const mat = new THREE.MeshBasicMaterial({ map:tex, depthTest:false, depthWrite:false });
+  const fc = document.createElement('canvas'); fc.width = fc.height = 128;
+  const fx = fc.getContext('2d');
+  const fimg = fx.createImageData(128, 128);
+  for(let y = 0; y < 128; y++){
+    for(let x = 0; x < 128; x++){
+      const u = (x + .5) / 128, v = (y + .5) / 128;
+      const e = Math.min(u, 1 - u, v, 1 - v);
+      let a = Math.min(1, e / 0.10);
+      a = a * a * (3 - 2 * a);
+      const i = (y * 128 + x) * 4;
+      fimg.data[i] = fimg.data[i+1] = fimg.data[i+2] = Math.round(a * 255);
+      fimg.data[i+3] = 255;
+    }
+  }
+  fx.putImageData(fimg, 0, 0);
+  const featherTex = new THREE.CanvasTexture(fc);
+
+  const mat = new THREE.MeshBasicMaterial({
+    map:tex, alphaMap:featherTex, transparent:true, depthTest:false, depthWrite:false
+  });
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
   quad.renderOrder = -1;
+  quad.frustumCulled = false;
   scene.add(quad);
 
   /* ---------- Floating VR Status HUD ---------- */
@@ -394,6 +445,7 @@ function startVR(video, shared){
 
   function camMat(color, rough = .4, metal = .1){
     const m = new THREE.MeshStandardMaterial({ color, roughness:rough, metalness:metal });
+    m.transparent = true; // drawn after the video quad, so objects stay visible
     m.onBeforeCompile = sh => {
       sh.uniforms.uGrain = grainU; sh.uniforms.uTime = timeU;
       sh.fragmentShader = 'uniform float uGrain; uniform float uTime;\n' + sh.fragmentShader.replace(
@@ -413,6 +465,7 @@ function startVR(video, shared){
   cube.position.x = -.4;
   const ball = new THREE.Mesh(new THREE.SphereGeometry(.12, 32, 16), camMat(0x55dd77, .3, .1));
   ball.position.x = .4;
+  [knot, cube, ball].forEach(m => { m.renderOrder = 1; });
   demo.add(knot, cube, ball);
   scene.add(demo);
   let placed = false;
@@ -420,14 +473,14 @@ function startVR(video, shared){
   /* ---------- Light estimation from the video ---------- */
   const sc = document.createElement('canvas'); sc.width = 32; sc.height = 24;
   const sx = sc.getContext('2d', { willReadFrequently:true });
-  const est = { tint:new THREE.Color(1, 1, 1), mean:.15, key:0, dir:new THREE.Vector3(.3, 1, .4).normalize(), grain:.03 };
+  const est = { tint:new THREE.Color(1, 1, 1), mean:.15, key:0, dir:new THREE.Vector3(.3, 1, .4).normalize(), grain:.03, lightLocal:null };
   let lastSample = 0;
 
-  // trackMode: 0 = Fixed Room Screen (default, never slides), 1 = Headset Passthrough, 2 = World-Locked Phone Gyro
-  let trackMode = 0;
-  const trackNames = ['Fixed Room Screen (Steady)', 'Headset Passthrough', 'World-Locked (Phone Gyro)'];
-  let rollLock = false; // Right Trigger toggles roll-leveling around screen center
-  let projMode = 0;     // 0 = Real Size (55°), 1 = Fill, 2 = Fit
+  // trackMode: 0 = Fixed Room Screen, 1 = Headset Passthrough (default, realistic POV), 2 = World-Locked Phone Gyro
+  let trackMode = 1;
+  const trackNames = ['Fixed Room Screen', 'Headset Passthrough (Real POV)', 'World-Locked (Phone Gyro)'];
+  let rollLock = false;
+  let projMode = 0;     // 0 = Real Size (true camera FOV), 1 = Fill, 2 = Fit
   const projNames = ['Real Size (1:1 POV)', 'Fill View', 'Fit Screen'];
   let dist = 3.0, zoom = 1.0, bright = 1.20, offX = 0;
   let rot = 0;
@@ -464,10 +517,11 @@ function startVR(video, shared){
     let dx = 0, dy = 1, dz = -.2;
     if(w > 0 && maxL > mean * 1.4){
       const u = (cx / w + .5) / 32, v = (cy / w + .5) / 24;
-      const odd = rot % 2 === 1, vw = video.videoWidth, vh = video.videoHeight;
-      const tan = Math.tan(THREE.MathUtils.degToRad(shared.camFov) / 2);
-      const tW = odd ? tan * vw / vh : tan, tH = odd ? tan : tan * vh / vw;
-      dx = (u - .5) * 2 * tW; dy = -(v - .5) * 2 * tH; dz = -1;
+      const vw = video.videoWidth, vh = video.videoHeight, a = vw / vh;
+      const tl = Math.tan(THREE.MathUtils.degToRad(shared.camFov) / 2); // long side half-tangent
+      const tU = a >= 1 ? tl : tl * a;
+      const tV = a >= 1 ? tl / a : tl;
+      dx = (u - .5) * 2 * tU; dy = -(v - .5) * 2 * tV; dz = -1;
       for(let k = 0; k < rot; k++){ const t = dx; dx = -dy; dy = t; }
     }
     est.lightLocal = new THREE.Vector3(dx, dy, dz).normalize();
@@ -477,7 +531,8 @@ function startVR(video, shared){
   /* ---------- Controllers ---------- */
   for(let i = 0; i < 2; i++){
     const c = renderer.xr.getController(i);
-    const tip = new THREE.Mesh(new THREE.BoxGeometry(.010, .010, .10), new THREE.MeshBasicMaterial({ color:0xffffff }));
+    const tip = new THREE.Mesh(new THREE.BoxGeometry(.010, .010, .10), new THREE.MeshBasicMaterial({ color:0xffffff, transparent:true }));
+    tip.renderOrder = 5;
     tip.position.z = -.05; c.add(tip);
     c.addEventListener('connected', e => { c.userData.hand = e.data.handedness; });
     c.addEventListener('selectstart', () => {
@@ -544,14 +599,16 @@ function startVR(video, shared){
   function layout(){
     const vw = video.videoWidth, vh = video.videoHeight;
     if(!vw || !vh) return;
-    const a = vw / vh, odd = rot % 2 === 1, A = odd ? 1 / a : a;
+    const a = vw / vh, odd = rot % 2 === 1, A = odd ? 1 / a : a; // A = displayed aspect (w/h)
     const { tx, ty } = viewExtents();
     const needW = 2 * (tx * dist + .04), needH = 2 * (ty * dist + .01);
 
     let Hd, Wd;
     if(projMode === 0){
-      Wd = 2 * dist * Math.tan(THREE.MathUtils.degToRad(shared.camFov) / 2) * zoom;
-      Hd = Wd / A;
+      // Real size: the LONG side of the image spans exactly camFov degrees
+      const Lng = 2 * dist * Math.tan(THREE.MathUtils.degToRad(shared.camFov) / 2) * zoom;
+      if(A >= 1){ Wd = Lng; Hd = Lng / A; }
+      else{ Hd = Lng; Wd = Lng * A; }
     }else if(projMode === 1){
       Hd = Math.max(needH, needW / A) * zoom; Wd = Hd * A;
     }else{
@@ -560,6 +617,7 @@ function startVR(video, shared){
 
     if(odd) quad.scale.set(Hd, Wd, 1); else quad.scale.set(Wd, Hd, 1);
     mat.color.setScalar(bright);
+    bgMat.color.setScalar(bright);
   }
 
   const pressed = (k, down) => { const w = prev[k]; prev[k] = down; return down && !w; };
@@ -571,7 +629,7 @@ function startVR(video, shared){
   const qAlign = new THREE.Quaternion(), qSmooth = new THREE.Quaternion();
   const qRot = new THREE.Quaternion(), qEuler = new THREE.Euler(), qTarget = new THREE.Quaternion();
   const qFixed = new THREE.Quaternion();
-  let fixedPos = new THREE.Vector3(0, 1.4, -3);
+  const fixedPos = new THREE.Vector3(0, 1.4, -3);
   let smoothRoll = 0;
   let hasSmooth = false;
 
@@ -583,6 +641,13 @@ function startVR(video, shared){
     knot.rotation.y += .01; knot.rotation.x += .006; cube.rotation.y += .008;
     timeU.value = (now % 1000) * .001;
 
+    // Blurred backdrop texture (updated ~20 Hz)
+    if(video.videoWidth && now - lastBg > 50){
+      lastBg = now;
+      bgCtx.drawImage(video, 0, 0, 16, 16);
+      bgTex.needsUpdate = true;
+    }
+
     layout();
 
     if(session){
@@ -592,6 +657,13 @@ function startVR(video, shared){
         xc.getWorldPosition(pNow);
         headHist.push({ t: now, q: qNow.clone() });
         while(headHist.length && now - headHist[0].t > 1500) headHist.shift();
+
+        // Backdrop always fills the entire view -> no black frame anywhere
+        const ext = viewExtents();
+        const BD = 6;
+        bgQuad.scale.set(2 * (ext.tx * BD + .8), 2 * (ext.ty * BD + .8), 1);
+        bgQuad.position.set(0, 0, -BD).applyQuaternion(qNow).add(pNow);
+        bgQuad.quaternion.copy(qNow);
 
         if(!placed){
           const d = new THREE.Vector3(); xc.getWorldDirection(d);
@@ -605,7 +677,6 @@ function startVR(video, shared){
         const hasGyro = sampleHist(shared.phoneHist, tCap, qPhoneCap);
 
         if(shared.needRecenter){
-          // Anchor directly in front of current head gaze (level horizon)
           const headYaw = getYaw(qNow);
           qFixed.setFromAxisAngle(yAxis, headYaw);
           fixedPos.set(offX, 0, -dist).applyQuaternion(qFixed).add(pNow);
@@ -619,7 +690,6 @@ function startVR(video, shared){
           shared.needRecenter = false;
         }
 
-        // Optional roll-only stabilization around the center of the frame
         if(rollLock && hasGyro){
           qEuler.setFromQuaternion(qPhoneCap, 'YXZ');
           let diff = qEuler.z - smoothRoll;
@@ -634,19 +704,17 @@ function startVR(video, shared){
         let qActive = qFixed;
 
         if(trackMode === 0){
-          // Mode 0: Fixed Room Screen (Zero sliding, zero gyro wobble)
           fixedPos.set(offX, 0, -dist).applyQuaternion(qFixed).add(pNow);
           quad.position.copy(fixedPos);
           quad.quaternion.copy(qFixed).multiply(qRot);
           qActive = qFixed;
         }else if(trackMode === 1){
-          // Mode 1: Headset Passthrough (phone strapped to front of Quest)
+          // Headset Passthrough: image sits at its true angular size, held at the head pose of capture time
           sampleHist(headHist, tCap, qCap);
           quad.quaternion.copy(qCap).multiply(qRot);
           quad.position.set(offX, 0, -dist).applyQuaternion(qCap).add(pNow);
           qActive = qCap;
         }else{
-          // Mode 2: World-Locked via Phone Gyro (if gyro available)
           if(hasGyro){
             qTarget.copy(qAlign).multiply(qPhoneCap);
             if(!hasSmooth){ qSmooth.copy(qTarget); hasSmooth = true; }
@@ -664,7 +732,6 @@ function startVR(video, shared){
           }
         }
 
-        // Light estimation -> AR objects
         sampleLight(now);
         const k = bright;
         hemi.color.copy(est.tint); hemi.groundColor.copy(est.tint).multiplyScalar(.5);
@@ -719,7 +786,7 @@ function startVR(video, shared){
         }
         if(gp.buttons[3] && pressed(h + 'S', gp.buttons[3].pressed)){
           zoom = 1; dist = 3; bright = 1.20; offX = 0; placed = false; shared.needRecenter = true;
-          showHud('Recentered & Reset (55° | Bright 1.20)');
+          showHud('Recentered & Reset (' + shared.camFov + '° | Bright 1.20)');
         }
       }
     }
