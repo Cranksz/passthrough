@@ -11,6 +11,7 @@
   button{background:#4f8cff;color:#fff;font-weight:600}
   input,select{background:#222;color:#fff;border:1px solid #444}
   .preview{width:100%;max-height:58vh;object-fit:contain;border-radius:10px;background:#000;margin-top:10px}
+  .qprev{position:absolute;left:50%;top:50%;width:340px;height:340px;object-fit:contain;transform:translate(-50%,-50%)}
   video.ghost{position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none}
   #status{margin-top:10px;color:#9ad;white-space:pre-line;font-size:14px;line-height:1.4}
   .hide{display:none}
@@ -33,6 +34,18 @@
 
   <label for="fov">Quest manual FOV override, long side of the image (blank = 55° Main / 98° Ultra):</label>
   <input id="fov" placeholder="Auto" inputmode="numeric" maxlength="3">
+
+  <label for="resChoice">Phone video quality:</label>
+  <select id="resChoice">
+    <option value="high" selected>High 1080x1440 (sharp, ~8 Mbps)</option>
+    <option value="mid">Balanced 720x960 (lighter, ~5 Mbps)</option>
+  </select>
+
+  <label for="codecChoice">Video codec:</label>
+  <select id="codecChoice">
+    <option value="h264" selected>H.264 (hardware encode - faster, recommended)</option>
+    <option value="auto">Auto / VP8 (compatibility)</option>
+  </select>
 
   <button id="btnQuest">1. I'm the Quest (viewer) - start first</button>
   <button id="btnPhone" style="background:#2a9d5c">2. I'm the Phone (Samsung A22 camera)</button>
@@ -64,6 +77,25 @@ const getCode = () => {
   return 'qcb-' + c;
 };
 
+// Move H.264 (hardware-accelerated on phone and Quest) to the front of the video codec list
+const preferH264 = sdp => {
+  try{
+    const lines = sdp.split('\r\n');
+    const mi = lines.findIndex(l => l.startsWith('m=video'));
+    if(mi < 0) return sdp;
+    const head = lines[mi].split(' ');
+    const pts = head.slice(3);
+    const score = pt => {
+      const f = lines.find(l => l.startsWith('a=fmtp:' + pt + ' ')) || '';
+      return (f.includes('packetization-mode=1') ? 1 : 0) + (f.includes('profile-level-id=42e01f') ? 1 : 0);
+    };
+    const h264 = pts.filter(pt => lines.some(l => l.startsWith('a=rtpmap:' + pt + ' H264/'))).sort((a, b) => score(b) - score(a));
+    if(!h264.length) return sdp;
+    lines[mi] = head.slice(0, 3).concat(h264, pts.filter(pt => !h264.includes(pt))).join(' ');
+    return lines.join('\r\n');
+  }catch(e){ return sdp; }
+};
+
 const FOV_MAIN = 55;   // long-side FOV of the 4:3 main camera
 const FOV_ULTRA = 98; // long-side FOV of the ultrawide camera
 
@@ -88,6 +120,9 @@ $('btnPhone').onclick = async () => {
 
   try{
     const wantUltra = $('lensChoice').value === 'ultra';
+    const hiRes = $('resChoice').value === 'high';
+    const wantH264 = $('codecChoice').value === 'h264';
+    try{ if(navigator.wakeLock) await navigator.wakeLock.request('screen'); }catch(e){}
     const probe = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'environment' }, audio:false });
     const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
     probe.getTracks().forEach(t => t.stop());
@@ -95,8 +130,8 @@ $('btnPhone').onclick = async () => {
     const back = d => !/front|user|facetime/i.test(d.label);
     const ultraCam = cams.find(d => /ultra|0[.,]5/i.test(d.label) && back(d));
 
-    // Portrait 3:4 (720 wide x 960 tall), steady 30fps
-    const base = { width:{ideal:720}, height:{ideal:960}, frameRate:{ideal:30, max:30} };
+    // Portrait 3:4 (1080x1440 or 720x960), steady 30fps
+    const base = { width:{ideal: hiRes ? 1080 : 720}, height:{ideal: hiRes ? 1440 : 960}, frameRate:{ideal:30, max:30} };
     const videoConstraints = (wantUltra && ultraCam)
       ? { ...base, deviceId:{ exact: ultraCam.deviceId } }
       : { ...base, facingMode:'environment' };
@@ -235,7 +270,7 @@ $('btnPhone').onclick = async () => {
     }, true);
 
     peer.on('open', () => {
-      const call = peer.call(id, stream);
+      const call = peer.call(id, stream, wantH264 ? { sdpTransform: preferH264 } : {});
       call.on('close', () => status('Disconnected.'));
       call.on('error', e => status('Call error: ' + e));
 
@@ -246,10 +281,12 @@ $('btnPhone').onclick = async () => {
             if(!s.track || s.track.kind !== 'video') return;
             const p = s.getParameters();
             p.encodings = p.encodings && p.encodings.length ? p.encodings : [{}];
-            p.encodings[0].maxBitrate = 6_000_000;
+            p.encodings[0].maxBitrate = hiRes ? 8_000_000 : 5_000_000;
+            p.encodings[0].priority = 'high';
+            p.encodings[0].networkPriority = 'high';
             p.encodings[0].maxFramerate = 30;
             p.encodings[0].scaleResolutionDownBy = 1;
-            p.degradationPreference = 'balanced';
+            p.degradationPreference = 'maintain-resolution';
             await s.setParameters(p).catch(()=>{});
           });
         }catch(e){}
@@ -263,7 +300,7 @@ $('btnPhone').onclick = async () => {
         setTimeout(() => {
           status('Streaming to Quest. Hold the phone VERTICALLY.\n' +
                  'Lens: ' + lensLabel + '\n' +
-                 'Video: ' + resLabel + '\n' +
+                 'Video: ' + resLabel + ' | ' + (wantH264 ? 'H.264' : 'auto codec') + '\n' +
                  'Exposure: ' + expo + '\n' +
                  'IMU: ' + imuMode);
         }, 400);
@@ -325,9 +362,9 @@ $('btnQuest').onclick = () => {
     call.on('stream', s => {
       try{
         call.peerConnection.getReceivers().forEach(r => {
-          // 40 ms was too tight and caused stutter ("weak connection" look); ~100 ms is smooth
-          r.playoutDelayHint = 0.1;
-          r.jitterBufferTarget = 100;
+          // small buffer = low lag, 70 ms keeps it smooth
+          r.playoutDelayHint = 0.07;
+          r.jitterBufferTarget = 70;
         });
       }catch(e){}
 
@@ -360,14 +397,48 @@ $('btnQuest').onclick = () => {
         }catch(e){}
       }, 1000);
       const v = $('vid');
-      v.className = 'ghost';
       v.srcObject = s;
+
+      // Visible preview + rotate buttons, so the picture can be made upright and vertical BEFORE entering VR
+      if(!shared.uiBuilt){
+        shared.uiBuilt = true;
+        let saved = null;
+        try{ const t = localStorage.getItem('qcbRot'); if(t !== null) saved = parseInt(t, 10); }catch(e){}
+        if(saved !== null && !isNaN(saved)) shared.rot = ((saved % 4) + 4) % 4;
+
+        const box = document.createElement('div');
+        box.style.cssText = 'position:relative;width:340px;height:340px;max-width:100%;margin:10px 0;background:#000;border-radius:10px;overflow:hidden';
+        v.className = 'qprev';
+        box.appendChild(v);
+        const info = document.createElement('div');
+        info.style.cssText = 'font-size:13px;color:#ccc';
+        const mk = (label, d) => {
+          const b = document.createElement('button');
+          b.textContent = label;
+          b.onclick = () => { shared.rot = (((shared.rot || 0) + d) % 4 + 4) % 4; shared.applyRot(); };
+          return b;
+        };
+        shared.applyRot = () => {
+          v.style.transform = 'translate(-50%,-50%) rotate(' + (-(shared.rot || 0) * 90) + 'deg)';
+          info.textContent = 'Video ' + v.videoWidth + 'x' + v.videoHeight + ' | turned ' + ((shared.rot || 0) * 90) + '° to the left (saved)';
+          try{ localStorage.setItem('qcbRot', String(shared.rot || 0)); }catch(e){}
+        };
+        $('tune').append(box, info, mk('Turn left 90°', 1), mk('Turn right 90°', -1));
+
+        // Default (first time only): make the frame portrait-shaped
+        const t0 = setInterval(() => {
+          if(!v.videoWidth) return;
+          clearInterval(t0);
+          if(shared.rot == null) shared.rot = v.videoWidth > v.videoHeight ? 3 : 0;
+          shared.applyRot();
+        }, 200);
+      }
       v.play().catch(()=>{});
 
       if(vrStarted) return;
       vrStarted = true;
 
-      status('Video ready! Press ENTER VR below.\n\n' +
+      status('Video ready! Use the preview + Turn buttons below until the picture is upright and vertical, then press ENTER VR.\n\n' +
              'CONTROLS IN VR:\n' +
              '• Left Trigger (or Stick Press): Recenter\n' +
              '• Left Grip: Switch Mode:\n' +
@@ -375,7 +446,7 @@ $('btnQuest').onclick = () => {
              '    2) Headset Passthrough (phone strapped to Quest)\n' +
              '    3) World-Locked (Phone Gyro)\n' +
              '• Right Trigger: Horizon Roll-Stabilizer ON/OFF\n' +
-             '• Right B: View Size (Real Size / Fill = no border but zoomed / Fit) | Right A: Rotate 90° (auto-portrait by default)\n' +
+             '• Right B: View Size (Real Size / Fill = no border but zoomed / Fit) | Right A: Rotate 90°\n' +
              '• Right Stick: Up/Down = Brightness, Left/Right = Shift\n' +
              '• Left Stick: Up/Down = FOV/Scale, Left/Right = Distance\n' +
              '• Left X / Y: Latency comp (-10 / +10 ms) | Right Grip: Show/Hide 3D AR objects');
@@ -389,6 +460,8 @@ function startVR(video, shared){
   renderer.setPixelRatio(devicePixelRatio);
   renderer.setSize(innerWidth, 180);
   renderer.xr.enabled = true;
+  renderer.xr.setFoveation(0);              // foveation blurs the periphery -> disable for a sharp video
+  renderer.xr.setFramebufferScaleFactor(1.25); // slightly supersampled for crisper video
   renderer.setClearColor(0x000000);
   $('vrHolder').appendChild(renderer.domElement);
   $('vrHolder').appendChild(VRButton.createButton(renderer));
@@ -515,7 +588,7 @@ function startVR(video, shared){
   const prev = {};
 
   function sampleLight(now){
-    if(now - lastSample < 150 || !video.videoWidth) return;
+    if(now - lastSample < 450 || !video.videoWidth) return;
     lastSample = now;
     sx.drawImage(video, 0, 0, 32, 24);
     const d = sx.getImageData(0, 0, 32, 24).data;
@@ -659,6 +732,7 @@ function startVR(video, shared){
   const qRot = new THREE.Quaternion(), qEuler = new THREE.Euler(), qTarget = new THREE.Quaternion();
   const qFixed = new THREE.Quaternion();
   const fixedPos = new THREE.Vector3(0, 1.4, -3);
+  const tmpV = new THREE.Vector3();
   let smoothRoll = 0;
   let hasSmooth = false;
 
@@ -670,13 +744,10 @@ function startVR(video, shared){
     knot.rotation.y += .01; knot.rotation.x += .006; cube.rotation.y += .008;
     timeU.value = (now % 1000) * .001;
 
-    // Auto-portrait: if the stream arrives sideways (landscape frame), turn it upright once; Right A still works
+    if(shared.rot != null) rot = shared.rot;
     if(video.videoWidth && (video.videoWidth !== lastVW || video.videoHeight !== lastVH)){
       lastVW = video.videoWidth; lastVH = video.videoHeight;
-      if(!userRot){
-        rot = ((lastVW > lastVH ? 3 : 0) + 1) % 4; // current view turned 90° to the left
-        showHud('Video ' + lastVW + 'x' + lastVH + '\nTurned 90° left (Right A to adjust)');
-      }
+      showHud('Video ' + lastVW + 'x' + lastVH + '\nTurned ' + (rot * 90) + '° left (Right A to change)');
     }
     if(shared.pendingHud){ showHud(shared.pendingHud); shared.pendingHud = null; }
 
@@ -771,7 +842,7 @@ function startVR(video, shared){
         sun.color.copy(est.tint);
         sun.intensity = Math.min(6, 6 * est.key * k);
         if(est.lightLocal){
-          est.dir.lerp(est.lightLocal.clone().applyQuaternion(qActive), .2).normalize();
+          est.dir.lerp(tmpV.copy(est.lightLocal).applyQuaternion(qActive), .2).normalize();
           sun.position.copy(pNow).addScaledVector(est.dir, 5);
           sun.target.position.copy(pNow);
         }
@@ -799,7 +870,7 @@ function startVR(video, shared){
         }
         if(h === 'right'){
           if(gp.buttons[4] && pressed('rA', gp.buttons[4].pressed)){
-            rot = (rot + 1) % 4; userRot = true;
+            rot = (rot + 1) % 4; shared.rot = rot; if(shared.applyRot) shared.applyRot();
             showHud('Rotation: ' + (rot * 90) + '°');
           }
           if(gp.buttons[5] && pressed('rB', gp.buttons[5].pressed)){
