@@ -3,39 +3,41 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Quest Camera Bridge (Portrait, Realistic POV)</title>
+<title>Quest Camera Bridge (Vertical &amp; Seamless POV)</title>
 <style>
   body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:18px;max-width:560px}
   h1{font-size:20px;margin-top:0}
   button,input,select{font-size:17px;padding:11px 14px;border-radius:10px;border:0;margin:6px 0;width:100%;box-sizing:border-box}
-  button{background:#4f8cff;color:#fff;font-weight:600}
+  button{background:#4f8cff;color:#fff;font-weight:600;cursor:pointer}
   input,select{background:#222;color:#fff;border:1px solid #444}
-  .preview{width:100%;max-height:58vh;object-fit:contain;border-radius:10px;background:#000;margin-top:10px}
+  .preview{width:auto;max-width:100%;max-height:44vh;border-radius:12px;background:#161b24;margin:10px auto;display:block;object-fit:contain}
   video.ghost{position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none}
   #status{margin-top:10px;color:#9ad;white-space:pre-line;font-size:14px;line-height:1.4}
   .hide{display:none}
   small{color:#aaa;display:block;margin-top:6px;line-height:1.4}
   label{font-size:14px;color:#ccc;display:block;margin-top:8px}
+  .row{display:flex;gap:8px}
+  .row button{flex:1;font-size:15px;padding:10px}
 </style>
 </head>
 <body>
-<h1>Quest Camera Bridge</h1>
+<h1>Quest Camera Bridge (Vertical POV)</h1>
 
 <div id="menu">
   <p>Open this page on both devices, use the same pairing code, and start Quest first.</p>
   <input id="code" placeholder="Pairing code (e.g. 4821)" inputmode="numeric" maxlength="8">
 
-  <label for="lensChoice">Phone Lens (Samsung A22) - held vertically (portrait):</label>
+  <label for="lensChoice">Phone Lens (Samsung A22 - Vertical 3:4):</label>
   <select id="lensChoice">
-    <option value="main" selected>Main 1x (~65° long side, 3:4 portrait - Recommended)</option>
-    <option value="ultra">Ultrawide 0.5x (~105° long side - needs bright light)</option>
+    <option value="main" selected>Main 1x (55° H / 69° V - Realistic 1:1 POV)</option>
+    <option value="ultra">Ultrawide 0.5x (~85° H / 102° V - bright light)</option>
   </select>
 
-  <label for="fov">Quest manual FOV override, long side of the image (blank = 65° Main / 105° Ultra):</label>
-  <input id="fov" placeholder="Auto" inputmode="numeric" maxlength="3">
+  <label for="fov">Quest manual horizontal FOV override (blank = Auto):</label>
+  <input id="fov" placeholder="Auto (55 for Main / 85 for Ultrawide)" inputmode="numeric" maxlength="3">
 
   <button id="btnQuest">1. I'm the Quest (viewer) - start first</button>
-  <button id="btnPhone" style="background:#2a9d5c">2. I'm the Phone (Samsung A22 camera)</button>
+  <button id="btnPhone" style="background:#2a9d5c">2. I'm the Phone (Vertical camera)</button>
   <small>Must be served over HTTPS for camera, motion sensors, and WebXR.</small>
 </div>
 
@@ -58,17 +60,22 @@ import { VRButton } from 'three/addons/webxr/VRButton.js';
 
 const $ = id => document.getElementById(id);
 const status = t => $('status').textContent = t;
+const peerCfg = {
+  config: {
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' }
+    ]
+  }
+};
 const getCode = () => {
   const c = $('code').value.trim();
   if(!c){ status('Enter a pairing code first.'); return null; }
   return 'qcb-' + c;
 };
 
-const FOV_MAIN = 65;   // long-side FOV of the 4:3 main camera
-const FOV_ULTRA = 105; // long-side FOV of the ultrawide camera
-
 /* =====================================================
-   PHONE (Samsung A22, PORTRAIT 720x960)
+   PHONE (Vertical 720x960 3:4 + Smooth Auto Exposure)
    ===================================================== */
 $('btnPhone').onclick = async () => {
   const id = getCode(); if(!id) return;
@@ -81,8 +88,6 @@ $('btnPhone').onclick = async () => {
 
   try{
     await document.documentElement.requestFullscreen();
-  }catch(e){}
-  try{
     await screen.orientation.lock('portrait');
   }catch(e){}
 
@@ -91,41 +96,48 @@ $('btnPhone').onclick = async () => {
     const probe = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'environment' }, audio:false });
     const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
     probe.getTracks().forEach(t => t.stop());
+    await new Promise(r => setTimeout(r, 120));
 
     const back = d => !/front|user|facetime/i.test(d.label);
     const ultraCam = cams.find(d => /ultra|0[.,]5/i.test(d.label) && back(d));
 
-    // Portrait 3:4 (720 wide x 960 tall), steady 30fps
+    // Vertical 720x960 (3:4 portrait): natural vertical POV + smooth 30fps over Wi-Fi
     const base = { width:{ideal:720}, height:{ideal:960}, frameRate:{ideal:30, max:30} };
     const videoConstraints = (wantUltra && ultraCam)
       ? { ...base, deviceId:{ exact: ultraCam.deviceId } }
       : { ...base, facingMode:'environment' };
 
-    const stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio:false });
+    let stream;
+    try{
+      stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio:false });
+    }catch(err){
+      stream = await navigator.mediaDevices.getUserMedia({ video: { ...base, facingMode:'environment' }, audio:false });
+    }
     const track = stream.getVideoTracks()[0];
     if('contentHint' in track) track.contentHint = 'motion';
 
     const caps = track.getCapabilities ? track.getCapabilities() : {};
-    let detectedFov = FOV_MAIN;
-    let lensLabel = 'Main 1x (~' + FOV_MAIN + '° long side)';
+    let detectedFov = 55;
+    let lensLabel = 'Main 1x (55° H / 69° V)';
 
     if(wantUltra){
       if(ultraCam){
-        detectedFov = FOV_ULTRA;
-        lensLabel = 'Ultrawide (' + (ultraCam.label || '0.5x') + ', ~' + FOV_ULTRA + '°)';
+        detectedFov = 85;
+        lensLabel = 'Ultrawide (' + (ultraCam.label || '0.5x') + ', ~85°)';
       }else if(caps.zoom && caps.zoom.min < 1){
         try{
           await track.applyConstraints({ advanced:[{ zoom: caps.zoom.min }] });
-          detectedFov = FOV_ULTRA;
-          lensLabel = 'Ultrawide zoom ' + caps.zoom.min + 'x (~' + FOV_ULTRA + '°)';
+          detectedFov = 85;
+          lensLabel = 'Ultrawide zoom ' + caps.zoom.min + 'x (~85°)';
         }catch(e){}
       }else{
-        lensLabel = 'Main 1x (browser hid 0.5x lens, using ' + FOV_MAIN + '°)';
+        lensLabel = 'Main 1x (browser hid 0.5x lens, using 55°)';
       }
     }
 
-    let expo = 'Auto exposure (neutral 0 EV)';
+    let expo = 'Continuous Auto Exposure';
     const tune = $('tune');
+    tune.innerHTML = '';
     const mkSlider = (label, min, max, step, val, onChg) => {
       const wrap = document.createElement('div');
       const lab = document.createElement('div'); lab.style.fontSize = '13px'; lab.textContent = label;
@@ -133,36 +145,56 @@ $('btnPhone').onclick = async () => {
       r.type = 'range'; r.min = min; r.max = max; r.step = step; r.value = val;
       r.oninput = () => onChg(Number(r.value));
       wrap.append(lab, r); tune.appendChild(wrap);
+      return wrap;
     };
 
     try{
       const adv = {};
       if(caps.focusMode && caps.focusMode.includes('continuous')) adv.focusMode = 'continuous';
       if(caps.whiteBalanceMode && caps.whiteBalanceMode.includes('continuous')) adv.whiteBalanceMode = 'continuous';
-
-      if(caps.exposureMode && caps.exposureMode.includes('manual') && caps.exposureTime){
-        const t = Math.min(caps.exposureTime.max, Math.max(caps.exposureTime.min, 100)); // ~1/100 s
-        adv.exposureMode = 'manual';
-        adv.exposureTime = t;
-        if(caps.iso) adv.iso = Math.min(caps.iso.max, Math.max(caps.iso.min, 1600));
-        expo = 'Manual ~1/' + Math.round(10000 / t) + ' s (sliders below)';
-
-        mkSlider('Shutter: left = less blur (darker) / right = brighter',
-          caps.exposureTime.min, Math.min(caps.exposureTime.max, 350), 1, t,
-          v => track.applyConstraints({ advanced:[{ exposureMode:'manual', exposureTime:v }] }).catch(()=>{}));
-        if(caps.iso){
-          mkSlider('ISO (Brightness / Grain)', caps.iso.min, caps.iso.max, 50, adv.iso,
-            v => track.applyConstraints({ advanced:[{ exposureMode:'manual', iso:v }] }).catch(()=>{}));
-        }
-      }else if(caps.exposureCompensation){
-        const ev = 0;
-        adv.exposureCompensation = ev;
-        expo = 'Auto exposure (0 EV neutral)';
+      if(caps.exposureMode && caps.exposureMode.includes('continuous')) adv.exposureMode = 'continuous';
+      if(caps.exposureCompensation){
+        adv.exposureCompensation = 0;
+        expo = 'Auto Exposure (0 EV neutral)';
         mkSlider('Camera Brightness (EV)', caps.exposureCompensation.min, caps.exposureCompensation.max,
-          caps.exposureCompensation.step || 0.25, ev,
+          caps.exposureCompensation.step || 0.25, 0,
           v => track.applyConstraints({ advanced:[{ exposureCompensation:v }] }).catch(()=>{}));
       }
       if(Object.keys(adv).length) await track.applyConstraints({ advanced:[adv] });
+
+      if(caps.exposureMode && caps.exposureMode.includes('manual') && caps.exposureTime){
+        let manualWrap = null;
+        const manBtn = document.createElement('button');
+        manBtn.style.background = '#334155';
+        manBtn.textContent = 'Switch to Manual Shutter / ISO';
+        manBtn.onclick = async () => {
+          if(manualWrap){
+            manualWrap.remove(); manualWrap = null;
+            await track.applyConstraints({ advanced:[{ exposureMode:'continuous' }] }).catch(()=>{});
+            manBtn.textContent = 'Switch to Manual Shutter / ISO';
+            return;
+          }
+          const t = Math.min(caps.exposureTime.max, Math.max(caps.exposureTime.min, 100));
+          const isoVal = caps.iso ? Math.min(caps.iso.max, Math.max(caps.iso.min, 800)) : undefined;
+          const mAdv = { exposureMode:'manual', exposureTime:t };
+          if(isoVal !== undefined) mAdv.iso = isoVal;
+          await track.applyConstraints({ advanced:[mAdv] }).catch(()=>{});
+          manualWrap = document.createElement('div');
+          const addS = (lbl, mn, mx, st, v, fn) => {
+            const w = mkSlider(lbl, mn, mx, st, v, fn);
+            manualWrap.appendChild(w);
+          };
+          addS('Shutter (left = less blur / right = brighter)', caps.exposureTime.min, Math.min(caps.exposureTime.max, 350), 1, t,
+            v => track.applyConstraints({ advanced:[{ exposureMode:'manual', exposureTime:v }] }).catch(()=>{}));
+          if(caps.iso){
+            addS('ISO (Brightness / Grain)', caps.iso.min, caps.iso.max, 50, isoVal,
+              v => track.applyConstraints({ advanced:[{ exposureMode:'manual', iso:v }] }).catch(()=>{}));
+          }
+          tune.appendChild(manualWrap);
+          manBtn.textContent = 'Back to Auto Exposure';
+        };
+        tune.appendChild(manBtn);
+      }
     }catch(e){ expo = 'Auto exposure (' + e.message + ')'; }
 
     const prevVid = $('vid');
@@ -170,13 +202,10 @@ $('btnPhone').onclick = async () => {
     prevVid.srcObject = stream;
     await prevVid.play().catch(()=>{});
 
-    const st = track.getSettings ? track.getSettings() : {};
-    const resLabel = (st.width && st.height) ? (st.width + 'x' + st.height + (st.width < st.height ? ' (portrait)' : ' (landscape!)')) : 'unknown';
-
     $('menu').classList.add('hide');
     status('Connecting to Quest...');
 
-    const peer = new Peer();
+    const peer = new Peer(peerCfg);
     let dataConn = null;
     let imuMode = 'DeviceOrientation';
     let relActive = false;
@@ -255,33 +284,40 @@ $('btnPhone').onclick = async () => {
 
       dataConn = peer.connect(id, { reliable: false });
       dataConn.on('open', () => {
-        dataConn.send({ type:'meta', fov: detectedFov });
+        dataConn.send({ type:'meta', fov: detectedFov, portrait: true });
         setTimeout(() => {
-          status('Streaming to Quest. Hold the phone VERTICALLY.\n' +
+          const st = track.getSettings ? track.getSettings() : {};
+          status('Streaming Vertical Camera to Quest.\n' +
+                 'Resolution: ' + (st.width || '?') + 'x' + (st.height || '?') + '\n' +
                  'Lens: ' + lensLabel + '\n' +
-                 'Video: ' + resLabel + '\n' +
                  'Exposure: ' + expo + '\n' +
                  'IMU: ' + imuMode);
         }, 400);
       });
 
+      const btnRow = document.createElement('div');
+      btnRow.className = 'row';
       const recBtn = document.createElement('button');
-      recBtn.textContent = 'Recenter Frame in VR';
+      recBtn.textContent = 'Recenter in VR';
       recBtn.onclick = () => { if(dataConn && dataConn.open) dataConn.send({ type:'recenter' }); };
-      tune.prepend(recBtn);
+      const rotBtn = document.createElement('button');
+      rotBtn.style.background = '#3b6fd8';
+      rotBtn.textContent = 'Rotate 90° in VR';
+      rotBtn.onclick = () => { if(dataConn && dataConn.open) dataConn.send({ type:'rot' }); };
+      btnRow.append(recBtn, rotBtn);
+      tune.prepend(btnRow);
 
       status('Connecting telemetry...');
     });
 
+    peer.on('disconnected', () => { try{ peer.reconnect(); }catch(e){} });
     peer.on('error', e => status('Error: ' + e.type + ' (make sure Quest is waiting with the same code)'));
   }catch(e){ status('Camera error: ' + e.message); }
 };
 
 /* =====================================================
-   QUEST (portrait frame, realistic POV, no black frame)
+   QUEST (Seamless 360° Ambient + Realistic 1:1 POV)
    ===================================================== */
-let vrStarted = false;
-
 $('btnQuest').onclick = () => {
   const id = getCode(); if(!id) return;
   $('menu').classList.add('hide');
@@ -289,13 +325,16 @@ $('btnQuest').onclick = () => {
 
   const manualFov = parseFloat($('fov').value);
   const shared = {
-    camFov: (!isNaN(manualFov) && manualFov >= 35 && manualFov <= 160) ? manualFov : FOV_MAIN,
-    hasManualFov: !isNaN(manualFov) && manualFov >= 35 && manualFov <= 160,
+    camFov: (!isNaN(manualFov) && manualFov >= 35 && manualFov <= 160) ? manualFov : 55,
+    hasManualFov: !isNaN(manualFov),
     needRecenter: true,
+    rotStep: 0,
     phoneHist: []
   };
 
-  const peer = new Peer(id);
+  let vrStarted = false;
+  const peer = new Peer(id, peerCfg);
+  peer.on('disconnected', () => { try{ peer.reconnect(); }catch(e){} });
   peer.on('error', e => status('Error: ' + e.type + (e.type==='unavailable-id' ? ' (code in use, pick another)' : '')));
 
   peer.on('connection', conn => {
@@ -312,6 +351,8 @@ $('btnQuest').onclick = () => {
         while(shared.phoneHist.length && now - shared.phoneHist[0].t > 1500) shared.phoneHist.shift();
       }else if(msg.type === 'recenter'){
         shared.needRecenter = true;
+      }else if(msg.type === 'rot'){
+        shared.rotStep++;
       }
     });
   });
@@ -330,22 +371,22 @@ $('btnQuest').onclick = () => {
       v.srcObject = s;
       v.play().catch(()=>{});
 
-      if(vrStarted) return;
-      vrStarted = true;
-
       status('Video ready! Press ENTER VR below.\n\n' +
              'CONTROLS IN VR:\n' +
-             '• Left Trigger (or Stick Press): Recenter\n' +
-             '• Left Grip: Switch Mode:\n' +
-             '    1) Fixed Room Screen\n' +
-             '    2) Headset Passthrough (default - phone strapped to Quest, realistic POV)\n' +
+             '• Left Trigger (or Stick Press): Snap frame back to center\n' +
+             '• Left Grip: Switch Tracking Mode:\n' +
+             '    1) Fixed Room Screen (steady, zero drift)\n' +
+             '    2) Headset Passthrough (if phone is strapped to Quest)\n' +
              '    3) World-Locked (Phone Gyro)\n' +
-             '• Right Trigger: Horizon Roll-Stabilizer ON/OFF\n' +
-             '• Right B: View Size (Real Size / Fill / Fit) | Right A: Rotate 90°\n' +
+             '• Right Trigger: Toggle Horizon Roll-Stabilizer ON/OFF\n' +
+             '• Right B: View POV (Realistic 1:1 + Ambient / Full Fill / Fit) | Right A: Rotate 90°\n' +
              '• Right Stick: Up/Down = Brightness, Left/Right = Shift\n' +
              '• Left Stick: Up/Down = FOV/Scale, Left/Right = Distance\n' +
              '• Left X / Y: Latency comp (-10 / +10 ms) | Right Grip: Show/Hide 3D AR objects');
-      startVR(v, shared);
+      if(!vrStarted){
+        vrStarted = true;
+        startVR(v, shared);
+      }
     });
   });
 };
@@ -353,63 +394,120 @@ $('btnQuest').onclick = () => {
 function startVR(video, shared){
   const renderer = new THREE.WebGLRenderer({ antialias:true });
   renderer.setPixelRatio(devicePixelRatio);
-  renderer.setSize(innerWidth, 180);
+  const getPreviewSize = () => [Math.min(innerWidth - 36, 524), 220];
+  const [pw, ph] = getPreviewSize();
+  renderer.setSize(pw, ph);
+  renderer.domElement.style.borderRadius = '12px';
+  renderer.domElement.style.marginTop = '10px';
   renderer.xr.enabled = true;
-  renderer.setClearColor(0x000000);
+  renderer.setClearColor(0x0b0e14);
   $('vrHolder').appendChild(renderer.domElement);
   $('vrHolder').appendChild(VRButton.createButton(renderer));
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(70, innerWidth/180, 0.05, 50);
+  const camera = new THREE.PerspectiveCamera(70, pw / ph, 0.05, 50);
   scene.add(camera);
 
-  /* ---------- Backdrop: blurred colours of the live image, fills the whole view (no black) ---------- */
-  const bgCanvas = document.createElement('canvas');
-  bgCanvas.width = 16; bgCanvas.height = 16;
-  const bgCtx = bgCanvas.getContext('2d');
-  bgCtx.fillStyle = '#202020'; bgCtx.fillRect(0, 0, 16, 16);
-  const bgTex = new THREE.CanvasTexture(bgCanvas);
-  bgTex.colorSpace = THREE.SRGBColorSpace;
-  bgTex.minFilter = THREE.LinearFilter;
-  bgTex.magFilter = THREE.LinearFilter;
-  bgTex.generateMipmaps = false;
-  const bgMat = new THREE.MeshBasicMaterial({ map:bgTex, depthTest:false, depthWrite:false });
-  const bgQuad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), bgMat);
-  bgQuad.renderOrder = -3;
-  bgQuad.frustumCulled = false;
-  scene.add(bgQuad);
-  let lastBg = 0;
+  window.addEventListener('resize', () => {
+    if(renderer.xr.isPresenting) return;
+    const [w, h] = getPreviewSize();
+    renderer.setSize(w, h);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  });
 
-  /* ---------- Video screen with soft feathered edges ---------- */
+  /* ---------- Live Video Texture ---------- */
   const tex = new THREE.VideoTexture(video);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.minFilter = THREE.LinearFilter;
   tex.magFilter = THREE.LinearFilter;
   tex.generateMipmaps = false;
 
-  const fc = document.createElement('canvas'); fc.width = fc.height = 128;
-  const fx = fc.getContext('2d');
-  const fimg = fx.createImageData(128, 128);
-  for(let y = 0; y < 128; y++){
-    for(let x = 0; x < 128; x++){
-      const u = (x + .5) / 128, v = (y + .5) / 128;
-      const e = Math.min(u, 1 - u, v, 1 - v);
-      let a = Math.min(1, e / 0.10);
-      a = a * a * (3 - 2 * a);
-      const i = (y * 128 + x) * 4;
-      fimg.data[i] = fimg.data[i+1] = fimg.data[i+2] = Math.round(a * 255);
-      fimg.data[i+3] = 255;
-    }
-  }
-  fx.putImageData(fimg, 0, 0);
-  const featherTex = new THREE.CanvasTexture(fc);
-
-  const mat = new THREE.MeshBasicMaterial({
-    map:tex, alphaMap:featherTex, transparent:true, depthTest:false, depthWrite:false
+  /* ---------- 360° Live Ambient Peripheral Dome (Zero Black Borders) ---------- */
+  const bgUniforms = {
+    uTanX: { value: 0.55 },
+    uTanY: { value: 0.75 },
+    uDim:  { value: 0.68 }
+  };
+  const bgMat = new THREE.MeshBasicMaterial({
+    map: tex,
+    side: THREE.BackSide,
+    depthTest: false,
+    depthWrite: false
   });
+  bgMat.customProgramCacheKey = () => 'cam-bg-dome';
+  bgMat.onBeforeCompile = sh => {
+    sh.uniforms.uTanX = bgUniforms.uTanX;
+    sh.uniforms.uTanY = bgUniforms.uTanY;
+    sh.uniforms.uDim  = bgUniforms.uDim;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vBgPos;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBgPos = position;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vBgPos;\nuniform float uTanX;\nuniform float uTanY;\nuniform float uDim;')
+      .replace('#include <map_fragment>', `
+        #ifdef USE_MAP
+          vec3 d = normalize(vBgPos);
+          float denom = max(-d.z, 0.32);
+          vec2 p = d.xy / denom;
+          vec2 uvBase = p / vec2(max(uTanX, 0.22), max(uTanY, 0.22)) * 0.5 + 0.5;
+          vec2 cuv = clamp(uvBase, vec2(0.035), vec2(0.965));
+          float r = 0.028;
+          vec4 c0 = texture2D(map, cuv);
+          vec4 c1 = texture2D(map, clamp(cuv + vec2( r,  r), vec2(0.01), vec2(0.99)));
+          vec4 c2 = texture2D(map, clamp(cuv + vec2(-r,  r), vec2(0.01), vec2(0.99)));
+          vec4 c3 = texture2D(map, clamp(cuv + vec2( r, -r), vec2(0.01), vec2(0.99)));
+          vec4 c4 = texture2D(map, clamp(cuv + vec2(-r, -r), vec2(0.01), vec2(0.99)));
+          vec4 sampledDiffuseColor = (c0 * 2.0 + c1 + c2 + c3 + c4) / 6.0;
+          #ifdef DECODE_VIDEO_TEXTURE
+            sampledDiffuseColor = vec4(
+              mix(
+                pow(sampledDiffuseColor.rgb * 0.9478672986 + vec3(0.0521327014), vec3(2.4)),
+                sampledDiffuseColor.rgb * 0.0773993805,
+                vec3(lessThanEqual(sampledDiffuseColor.rgb, vec3(0.04045)))
+              ),
+              sampledDiffuseColor.w
+            );
+          #endif
+          float backFade = smoothstep(-0.6, 0.6, -d.z);
+          float lum = dot(sampledDiffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+          sampledDiffuseColor.rgb = mix(vec3(lum), sampledDiffuseColor.rgb, 0.85) * mix(uDim * 0.60, uDim, backFade);
+          diffuseColor *= sampledDiffuseColor;
+        #endif
+      `);
+  };
+  const bgSphere = new THREE.Mesh(new THREE.SphereGeometry(24, 48, 32), bgMat);
+  bgSphere.renderOrder = -2;
+  bgSphere.visible = false;
+  scene.add(bgSphere);
+
+  /* ---------- Main Sharp Feathered POV Frame ---------- */
+  const mainUniforms = { uFeather: { value: 0.08 } };
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false
+  });
+  mat.customProgramCacheKey = () => 'cam-main-feather';
+  mat.onBeforeCompile = sh => {
+    sh.uniforms.uFeather = mainUniforms.uFeather;
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uFeather;')
+      .replace('#include <map_fragment>', `
+        #include <map_fragment>
+        #ifdef USE_MAP
+          if (uFeather > 0.001) {
+            vec2 edge = min(vMapUv, 1.0 - vMapUv);
+            float f = smoothstep(0.0, uFeather, min(edge.x, edge.y));
+            diffuseColor.a *= f;
+          }
+        #endif
+      `);
+  };
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
   quad.renderOrder = -1;
-  quad.frustumCulled = false;
+  quad.visible = false;
   scene.add(quad);
 
   /* ---------- Floating VR Status HUD ---------- */
@@ -445,7 +543,6 @@ function startVR(video, shared){
 
   function camMat(color, rough = .4, metal = .1){
     const m = new THREE.MeshStandardMaterial({ color, roughness:rough, metalness:metal });
-    m.transparent = true; // drawn after the video quad, so objects stay visible
     m.onBeforeCompile = sh => {
       sh.uniforms.uGrain = grainU; sh.uniforms.uTime = timeU;
       sh.fragmentShader = 'uniform float uGrain; uniform float uTime;\n' + sh.fragmentShader.replace(
@@ -465,7 +562,6 @@ function startVR(video, shared){
   cube.position.x = -.4;
   const ball = new THREE.Mesh(new THREE.SphereGeometry(.12, 32, 16), camMat(0x55dd77, .3, .1));
   ball.position.x = .4;
-  [knot, cube, ball].forEach(m => { m.renderOrder = 1; });
   demo.add(knot, cube, ball);
   scene.add(demo);
   let placed = false;
@@ -473,17 +569,16 @@ function startVR(video, shared){
   /* ---------- Light estimation from the video ---------- */
   const sc = document.createElement('canvas'); sc.width = 32; sc.height = 24;
   const sx = sc.getContext('2d', { willReadFrequently:true });
-  const est = { tint:new THREE.Color(1, 1, 1), mean:.15, key:0, dir:new THREE.Vector3(.3, 1, .4).normalize(), grain:.03, lightLocal:null };
+  const est = { tint:new THREE.Color(1, 1, 1), mean:.15, key:0, dir:new THREE.Vector3(.3, 1, .4).normalize(), grain:.03 };
   let lastSample = 0;
 
-  // trackMode: 0 = Fixed Room Screen, 1 = Headset Passthrough (default, realistic POV), 2 = World-Locked Phone Gyro
-  let trackMode = 1;
-  const trackNames = ['Fixed Room Screen', 'Headset Passthrough (Real POV)', 'World-Locked (Phone Gyro)'];
+  let trackMode = 0;
+  const trackNames = ['Fixed Room Screen (Steady)', 'Headset Passthrough', 'World-Locked (Phone Gyro)'];
   let rollLock = false;
-  let projMode = 0;     // 0 = Real Size (true camera FOV), 1 = Fill, 2 = Fit
-  const projNames = ['Real Size (1:1 POV)', 'Fill View', 'Fit Screen'];
-  let dist = 3.0, zoom = 1.0, bright = 1.20, offX = 0;
-  let rot = 0;
+  let projMode = 0;
+  const projNames = ['Realistic 1:1 POV (Seamless)', 'Full Screen Fill', 'Fit Camera (Uncropped)'];
+  let dist = 3.0, zoom = 1.0, bright = 1.15, offX = 0;
+  let rot = 0, lastRotStep = 0;
   let latency = 150;
   const prev = {};
 
@@ -517,11 +612,10 @@ function startVR(video, shared){
     let dx = 0, dy = 1, dz = -.2;
     if(w > 0 && maxL > mean * 1.4){
       const u = (cx / w + .5) / 32, v = (cy / w + .5) / 24;
-      const vw = video.videoWidth, vh = video.videoHeight, a = vw / vh;
-      const tl = Math.tan(THREE.MathUtils.degToRad(shared.camFov) / 2); // long side half-tangent
-      const tU = a >= 1 ? tl : tl * a;
-      const tV = a >= 1 ? tl / a : tl;
-      dx = (u - .5) * 2 * tU; dy = -(v - .5) * 2 * tV; dz = -1;
+      const odd = rot % 2 === 1, vw = video.videoWidth, vh = video.videoHeight;
+      const tan = Math.tan(THREE.MathUtils.degToRad(shared.camFov) / 2);
+      const tW = odd ? tan * vw / vh : tan, tH = odd ? tan : tan * vh / vw;
+      dx = (u - .5) * 2 * tW; dy = -(v - .5) * 2 * tH; dz = -1;
       for(let k = 0; k < rot; k++){ const t = dx; dx = -dy; dy = t; }
     }
     est.lightLocal = new THREE.Vector3(dx, dy, dz).normalize();
@@ -531,8 +625,7 @@ function startVR(video, shared){
   /* ---------- Controllers ---------- */
   for(let i = 0; i < 2; i++){
     const c = renderer.xr.getController(i);
-    const tip = new THREE.Mesh(new THREE.BoxGeometry(.010, .010, .10), new THREE.MeshBasicMaterial({ color:0xffffff, transparent:true }));
-    tip.renderOrder = 5;
+    const tip = new THREE.Mesh(new THREE.BoxGeometry(.010, .010, .10), new THREE.MeshBasicMaterial({ color:0xffffff }));
     tip.position.z = -.05; c.add(tip);
     c.addEventListener('connected', e => { c.userData.hand = e.data.handedness; });
     c.addEventListener('selectstart', () => {
@@ -548,7 +641,7 @@ function startVR(video, shared){
       if(c.userData.hand === 'left'){
         trackMode = (trackMode + 1) % 3;
         shared.needRecenter = true;
-        showHud('Mode: ' + trackNames[trackMode] + '\nFOV: ' + Math.round(shared.camFov / zoom) + '° | Latency: ' + latency + ' ms');
+        showHud('Mode: ' + trackNames[trackMode] + '\nPOV: ' + projNames[projMode]);
       }else{
         demo.visible = !demo.visible;
         showHud('3D AR Objects: ' + (demo.visible ? 'ON' : 'OFF'));
@@ -581,7 +674,7 @@ function startVR(video, shared){
   }
 
   function viewExtents(){
-    let tx = 1.2, ty = 1.2;
+    let tx = 1.15, ty = 1.15;
     try{
       const cams = renderer.xr.getCamera().cameras;
       if(cams && cams.length){
@@ -598,24 +691,49 @@ function startVR(video, shared){
 
   function layout(){
     const vw = video.videoWidth, vh = video.videoHeight;
-    if(!vw || !vh) return;
-    const a = vw / vh, odd = rot % 2 === 1, A = odd ? 1 / a : a; // A = displayed aspect (w/h)
+    if(!vw || !vh){
+      quad.visible = false;
+      bgSphere.visible = false;
+      return;
+    }
+    quad.visible = true;
+    bgSphere.visible = true;
+
+    const a = vw / vh, odd = rot % 2 === 1, A = odd ? 1 / a : a;
     const { tx, ty } = viewExtents();
-    const needW = 2 * (tx * dist + .04), needH = 2 * (ty * dist + .01);
+    const needW = 2 * (tx * dist + .05), needH = 2 * (ty * dist + .02);
 
     let Hd, Wd;
     if(projMode === 0){
-      // Real size: the LONG side of the image spans exactly camFov degrees
-      const Lng = 2 * dist * Math.tan(THREE.MathUtils.degToRad(shared.camFov) / 2) * zoom;
-      if(A >= 1){ Wd = Lng; Hd = Lng / A; }
-      else{ Hd = Lng; Wd = Lng * A; }
+      // Realistic 1:1 POV matched cleanly to portrait or landscape aspect
+      const tanHalf = Math.tan(THREE.MathUtils.degToRad(shared.camFov) / 2);
+      if(shared.hasManualFov || A < 1){
+        Wd = 2 * dist * tanHalf * zoom;
+        Hd = Wd / A;
+      }else{
+        Hd = 2 * dist * tanHalf * zoom;
+        Wd = Hd * A;
+      }
+      mainUniforms.uFeather.value = 0.08;
     }else if(projMode === 1){
-      Hd = Math.max(needH, needW / A) * zoom; Wd = Hd * A;
+      // Full edge-to-edge fill with zero black border
+      Hd = Math.max(needH, needW / A) * zoom;
+      Wd = Hd * A;
+      mainUniforms.uFeather.value = 0.0;
     }else{
-      Hd = Math.min(needH, needW / A) * zoom; Wd = Hd * A;
+      // Uncropped fit + soft ambient edge blend
+      Hd = Math.min(needH, needW / A) * zoom;
+      Wd = Hd * A;
+      mainUniforms.uFeather.value = 0.06;
     }
 
-    if(odd) quad.scale.set(Hd, Wd, 1); else quad.scale.set(Wd, Hd, 1);
+    const localW = odd ? Hd : Wd;
+    const localH = odd ? Wd : Hd;
+    quad.scale.set(localW, localH, 1);
+
+    bgUniforms.uTanX.value = localW / (2 * dist);
+    bgUniforms.uTanY.value = localH / (2 * dist);
+
     mat.color.setScalar(bright);
     bgMat.color.setScalar(bright);
   }
@@ -629,11 +747,11 @@ function startVR(video, shared){
   const qAlign = new THREE.Quaternion(), qSmooth = new THREE.Quaternion();
   const qRot = new THREE.Quaternion(), qEuler = new THREE.Euler(), qTarget = new THREE.Quaternion();
   const qFixed = new THREE.Quaternion();
-  const fixedPos = new THREE.Vector3(0, 1.4, -3);
+  let fixedPos = new THREE.Vector3(0, 1.4, -3);
   let smoothRoll = 0;
   let hasSmooth = false;
 
-  showHud('Mode: ' + trackNames[trackMode] + '\nFOV: ' + shared.camFov + '° | Bright: ' + bright.toFixed(2));
+  showHud('Mode: ' + trackNames[trackMode] + '\nPOV: ' + projNames[projMode] + ' | FOV: ' + shared.camFov + '°');
 
   renderer.setAnimationLoop(() => {
     const now = performance.now();
@@ -641,11 +759,10 @@ function startVR(video, shared){
     knot.rotation.y += .01; knot.rotation.x += .006; cube.rotation.y += .008;
     timeU.value = (now % 1000) * .001;
 
-    // Blurred backdrop texture (updated ~20 Hz)
-    if(video.videoWidth && now - lastBg > 50){
-      lastBg = now;
-      bgCtx.drawImage(video, 0, 0, 16, 16);
-      bgTex.needsUpdate = true;
+    if(shared.rotStep !== lastRotStep){
+      rot = (rot + (shared.rotStep - lastRotStep)) % 4;
+      lastRotStep = shared.rotStep;
+      showHud('Rotation: ' + (rot * 90) + '°');
     }
 
     layout();
@@ -658,18 +775,11 @@ function startVR(video, shared){
         headHist.push({ t: now, q: qNow.clone() });
         while(headHist.length && now - headHist[0].t > 1500) headHist.shift();
 
-        // Backdrop always fills the entire view -> no black frame anywhere
-        const ext = viewExtents();
-        const BD = 6;
-        bgQuad.scale.set(2 * (ext.tx * BD + .8), 2 * (ext.ty * BD + .8), 1);
-        bgQuad.position.set(0, 0, -BD).applyQuaternion(qNow).add(pNow);
-        bgQuad.quaternion.copy(qNow);
-
         if(!placed){
           const d = new THREE.Vector3(); xc.getWorldDirection(d);
           d.y = 0; d.normalize();
           demo.position.copy(pNow).addScaledVector(d, 1.5);
-          demo.position.y = pNow.y - .1;
+          demo.position.y = pNow.y - .15;
           placed = true;
         }
 
@@ -709,7 +819,6 @@ function startVR(video, shared){
           quad.quaternion.copy(qFixed).multiply(qRot);
           qActive = qFixed;
         }else if(trackMode === 1){
-          // Headset Passthrough: image sits at its true angular size, held at the head pose of capture time
           sampleHist(headHist, tCap, qCap);
           quad.quaternion.copy(qCap).multiply(qRot);
           quad.position.set(offX, 0, -dist).applyQuaternion(qCap).add(pNow);
@@ -727,11 +836,17 @@ function startVR(video, shared){
             quad.position.set(offX, 0, -dist).applyQuaternion(qSmooth).add(pNow);
             qActive = qSmooth;
           }else{
+            fixedPos.set(offX, 0, -dist).applyQuaternion(qFixed).add(pNow);
             quad.position.copy(fixedPos);
             quad.quaternion.copy(qFixed).multiply(qRot);
           }
         }
 
+        // Sync 360° ambient dome with head position & active camera orientation
+        bgSphere.position.copy(pNow);
+        bgSphere.quaternion.copy(quad.quaternion);
+
+        // Light estimation -> AR objects
         sampleLight(now);
         const k = bright;
         hemi.color.copy(est.tint); hemi.groundColor.copy(est.tint).multiplyScalar(.5);
@@ -772,7 +887,7 @@ function startVR(video, shared){
           }
           if(gp.buttons[5] && pressed('rB', gp.buttons[5].pressed)){
             projMode = (projMode + 1) % 3;
-            showHud('View: ' + projNames[projMode] + '\nFOV: ' + Math.round(shared.camFov / zoom) + '°');
+            showHud('POV: ' + projNames[projMode] + '\nFOV: ' + Math.round(shared.camFov / zoom) + '°');
           }
         }else{
           if(gp.buttons[4] && pressed('lX', gp.buttons[4].pressed)){
@@ -785,10 +900,15 @@ function startVR(video, shared){
           }
         }
         if(gp.buttons[3] && pressed(h + 'S', gp.buttons[3].pressed)){
-          zoom = 1; dist = 3; bright = 1.20; offX = 0; placed = false; shared.needRecenter = true;
-          showHud('Recentered & Reset (' + shared.camFov + '° | Bright 1.20)');
+          zoom = 1; dist = 3; bright = 1.15; offX = 0; placed = false; shared.needRecenter = true;
+          showHud('Recentered & Reset (' + shared.camFov + '° | Bright 1.15)');
         }
       }
+    }else{
+      bgSphere.position.set(0, 0, 0);
+      bgSphere.quaternion.identity();
+      quad.position.set(0, 0, -dist);
+      quad.quaternion.setFromAxisAngle(zAxis, rot * Math.PI / 2);
     }
     renderer.render(scene, camera);
   });
