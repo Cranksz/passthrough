@@ -674,8 +674,8 @@ function startVR(video, shared){
     if(video.videoWidth && (video.videoWidth !== lastVW || video.videoHeight !== lastVH)){
       lastVW = video.videoWidth; lastVH = video.videoHeight;
       if(!userRot){
-        rot = lastVW > lastVH ? 3 : 0;
-        showHud('Video ' + lastVW + 'x' + lastVH + (rot ? '\nAuto-rotated to portrait' : '\nPortrait'));
+        rot = ((lastVW > lastVH ? 3 : 0) + 1) % 4; // current view turned 90° to the left
+        showHud('Video ' + lastVW + 'x' + lastVH + '\nTurned 90° left (Right A to adjust)');
       }
     }
     if(shared.pendingHud){ showHud(shared.pendingHud); shared.pendingHud = null; }
